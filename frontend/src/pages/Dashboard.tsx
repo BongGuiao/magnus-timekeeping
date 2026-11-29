@@ -1141,8 +1141,6 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     open: employeePanel === 'leave', controls: 'employee-leave',
     onClick: () => toggleEmployeePanel('leave'),
   })
-  employeeMetrics.push(absenceAlertMetric)
-
   const employeeActions: TeamOverviewItem[] = []
   if (hasPermission('leave.submit')) employeeActions.push({
     id: 'apply-leave', label: '+ Apply for Leave', open: false,

@@ -251,9 +251,8 @@ test('absence alerts sit under recorded absences and share dashboard panels for 
   }
 })
 
-test('employee, supervisor and system admin use a collapsed alert panel like HR admin', () => {
+test('supervisor and system admin use a collapsed alert panel like HR admin', () => {
   for (const [role, code, granted] of [
-    ['employee', 'EMPLOYEE', ['attendance.read_own', 'leave.read_own']],
     ['supervisor', 'SUPERVISOR', permissions],
     ['administrator', 'SYSTEM_ADMIN', [...permissions, 'attendance.read_org']],
   ]) {
@@ -279,6 +278,14 @@ test('employee, supervisor and system admin use a collapsed alert panel like HR 
     render().overview.props.metrics.find((item) => item.id === 'missing-in').onClick()
     assert.equal(render().overview.props.metrics.find((item) => item.id === 'absence-alerts').open, false)
   }
+})
+
+test('employee mode does not display consecutive absence alerts even with administrator permissions', () => {
+  const { overview, html } = dashboard('employee', [...permissions, 'attendance.read_own', 'leave.read_own'], true, undefined, {
+    alerts: { alerts: [{ id: 'one' }, { id: 'two' }] },
+  }, 'HR_ADMIN')()
+  assert.equal(overview.props.metrics.some((item) => item.id === 'absence-alerts'), false)
+  assert.doesNotMatch(html, /Consecutive absence alerts/)
 })
 
 test('absence alert metric distinguishes loading and unavailable counts', () => {
@@ -433,7 +440,7 @@ test('Employee uses the compact colored overview with permission-gated filing an
   assert.equal(overview.props.employeeName, 'Test employee')
   assert.ok(html.includes('My actions &amp; records'))
   assert.ok(!html.includes('data-component="HeroBanner"'))
-  assert.equal(overview.props.metrics.length, 5)
+  assert.equal(overview.props.metrics.length, 4)
   assert.deepEqual(Array.from(overview.props.reviews.slice(0, 2), (item) => item.id), ['apply-leave', 'correction'])
   assert.equal(new Set(overview.props.reviews.map((item) => item.id)).size, overview.props.reviews.length)
   for (const id of ['apply-leave', 'overtime', 'ob', 'payroll']) {
@@ -466,7 +473,7 @@ test('Employee panels replace each other, hide on repeat selection, and expand a
 
 test('Employee without module rights sees no restricted actions, metrics, or panels', () => {
   const { overview, html } = dashboard('employee', [])()
-  assert.deepEqual(Array.from(overview.props.metrics, (item) => item.id), ['absence-alerts'])
+  assert.deepEqual(Array.from(overview.props.metrics, (item) => item.id), [])
   assert.deepEqual(Array.from(overview.props.reviews, (item) => item.id), ['updates'])
   for (const name of ['LeaveBalanceGrid', 'WorkHoursCard', 'RecentAttendanceTable', 'AttendanceCorrectionsPanel']) {
     assert.ok(!html.includes(`data-component="${name}"`))
