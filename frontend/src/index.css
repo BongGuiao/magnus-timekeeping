@@ -101,13 +101,51 @@ body::-webkit-scrollbar {
   }
 
   .kiosk-camera-column {
+    min-width: 0;
     max-width: none;
   }
 
   .kiosk-controls {
-    width: clamp(13rem, 28%, 20rem);
+    width: auto;
     min-width: 0;
     align-self: stretch;
+  }
+
+  .kiosk-capture-step {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 0.75rem;
+  }
+
+  .kiosk-capture-step .kiosk-employee-bar {
+    grid-column: 2;
+    grid-row: 1;
+    flex-direction: column;
+    align-items: stretch;
+    margin: 0;
+  }
+
+  .kiosk-capture-step .kiosk-employee-bar > :not(button) {
+    margin-left: 0;
+    text-align: left;
+  }
+
+  .kiosk-capture-step .kiosk-camera-layout {
+    display: contents;
+  }
+
+  .kiosk-capture-step .kiosk-camera-column {
+    grid-column: 1;
+    grid-row: 1 / 3;
+    margin: 0;
+  }
+
+  .kiosk-capture-step .kiosk-controls {
+    grid-column: 2;
+    grid-row: 2;
+    justify-content: flex-start;
+    padding-top: 0.25rem;
   }
 }
 
@@ -140,7 +178,7 @@ body::-webkit-scrollbar {
   }
 
   .kiosk-camera-layout {
-    margin-top: 0.5rem;
+    margin-top: 0;
     gap: 0.5rem;
   }
 

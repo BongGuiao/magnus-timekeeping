@@ -483,7 +483,7 @@ export default function Attendance({ employeeName, onNavigate, onLoggedOut, kios
           )}
 
           {currentStep === 1 && verifiedUser && (
-            <div className="flex min-h-0 flex-1 flex-col p-4">
+            <div className="kiosk-capture-step flex min-h-0 flex-1 flex-col p-4">
               <div className="kiosk-employee-bar flex shrink-0 flex-col gap-4 rounded-xl border border-slate-100 bg-slate-50/80 p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-center gap-3">
                   {employeePhotoUrl
