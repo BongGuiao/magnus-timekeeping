@@ -80,7 +80,7 @@ export default function TardinessReviewPage({ employeeName, onNavigate, onLogged
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" aria-hidden="true" />
           <p>
             <span className="font-semibold">Read-only preview.</span> Employees with at least four late work dates are shown for HR review.
-            No notice or notification is created by this screen. Results can change after attendance corrections.
+            This screen is a review preview. Automatic NTE issuance uses the active tardiness template and skips candidates with duplicate or pending-correction records.
           </p>
         </div>
         <NoticeTemplates />

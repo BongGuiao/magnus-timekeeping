@@ -148,7 +148,7 @@ export default function NoticeTemplates({ defaultOpen = false }: { defaultOpen?:
         <div id="notice-template-panel" className="space-y-5 border-t border-slate-100 p-5">
           <div className="flex gap-2 rounded-lg border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-blue-900">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <p>HTML is sanitized: scripts, styles, links and images are removed. Check the preview carefully before activation. Each upload creates a separate version; it does not issue a notice.</p>
+            <p>HTML is sanitized: scripts, styles, links and images are removed. Check the preview carefully before activation. Active templates are rendered automatically when an employee reaches the applicable threshold.</p>
           </div>
           <form onSubmit={(event) => void upload(event)} className="grid gap-3 lg:grid-cols-[1fr_180px_1fr_auto] lg:items-end">
             <label className="block text-sm font-medium text-slate-700">Template name
@@ -173,11 +173,11 @@ export default function NoticeTemplates({ defaultOpen = false }: { defaultOpen?:
           </form>
           <details className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">
             <summary className="cursor-pointer font-semibold text-slate-700">Available template fields</summary>
-            <p className="mt-2">Use these placeholders in the HTML. <code>{'{{signature}}'}</code> is required; the HR head’s signature is added at issuance.</p>
+            <p className="mt-2">Use these placeholders in the HTML. <code>{'{{signature}}'}</code> is required; the configured HR signatory signature is embedded at issuance.</p>
             <p className="mt-2 break-words leading-6">{[...commonFields, ...moduleFields[module]].map((field) => <code key={field} className="mr-2 inline-block">{`{{${field}}}`}</code>)}</p>
             {module === 'TARDINESS' && <p className="mt-2">Use <code>{'{{attendance_records}}'}</code> for dated arrival and scheduled-start details.</p>}
           </details>
-          {module === 'RETURN_TO_WORK' && <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">Return-to-work issuance and automatic absence detection are not implemented. Have HR or legal review the wording before using it.</p>}
+          {module === 'RETURN_TO_WORK' && <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">An active return-to-work template is issued automatically when a consecutive-absence alert is created. Have HR or legal review the wording before activation.</p>}
           {error && <p role="alert" className="rounded-lg bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</p>}
           {message && <p role="status" className="rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{message}</p>}
           <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]">

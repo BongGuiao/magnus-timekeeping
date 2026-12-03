@@ -25,9 +25,14 @@ class Settings(BaseSettings):
     DASHBOARD_CACHE_REDIS_URL: str | None = None
     DASHBOARD_CACHE_TTL: int = 900
     CELERY_BEAT_CRON_MINUTE: str = "*/5"
-    ABSENCE_STREAK_ALERTS_ENABLED: bool = False
+    ABSENCE_STREAK_ALERTS_ENABLED: bool = True
     ABSENCE_STREAK_PUSH_ENABLED: bool = False
     EXPO_PUSH_ACCESS_TOKEN: str | None = None
+    AUTOMATIC_NOTICES_ENABLED: bool = True
+    NOTICE_SIGNATORY_NAME: str = "Human Resources Department"
+    NOTICE_SIGNATORY_TITLE: str = "Authorized HR Signatory"
+    NOTICE_SIGNATORY_CONTACT: str = "Human Resources Department"
+    NOTICE_SIGNATURE_PNG_BASE64: str = ""
 
     # SMTP Settings
     SMTP_HOST: str = "smtp.gmail.com"

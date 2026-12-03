@@ -413,11 +413,11 @@ export default function Attendance({ employeeName, onNavigate, onLoggedOut, kios
   }
 
   return (
-    <div className="scrollbar-hidden flex min-h-svh flex-col overflow-y-auto bg-gradient-to-b from-slate-50 to-slate-100">
+    <div className="kiosk-attendance scrollbar-hidden flex min-h-0 flex-1 flex-col overflow-y-auto bg-gradient-to-b from-slate-50 to-slate-100 md:overflow-hidden">
       {!kiosk && <TopNav employeeName={employeeName} activeView="attendance" onNavigate={onNavigate} onSignOut={logout} />}
 
-      <main className="flex min-h-max w-full flex-none flex-col px-4 py-4 sm:px-6 lg:px-8">
-        <header className="mb-3 shrink-0">
+      <main className="kiosk-attendance-main flex min-h-0 w-full flex-1 flex-col px-4 py-4 sm:px-6 lg:px-8">
+        <header className="kiosk-attendance-heading mb-3 shrink-0">
           <p className="text-xs font-bold uppercase tracking-[0.15em] text-indigo-600">Time Clock</p>
           <h1 className="mt-0.5 text-2xl font-extrabold tracking-tight text-slate-900">FACIAL RECOGNITION</h1>
           <p className="mt-1 whitespace-nowrap text-sm leading-relaxed text-slate-500 max-[700px]:hidden">
@@ -425,8 +425,8 @@ export default function Attendance({ employeeName, onNavigate, onLoggedOut, kios
           </p>
         </header>
 
-        <section className="flex min-h-0 flex-none flex-col overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <div className="shrink-0 border-b border-slate-100 bg-slate-50/60 px-6 py-3">
+        <section className="kiosk-attendance-panel flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div className="kiosk-attendance-stepper shrink-0 border-b border-slate-100 bg-slate-50/60 px-6 py-3">
             <Stepper steps={steps} currentStep={currentStep} />
           </div>
 
@@ -484,7 +484,7 @@ export default function Attendance({ employeeName, onNavigate, onLoggedOut, kios
 
           {currentStep === 1 && verifiedUser && (
             <div className="flex min-h-0 flex-1 flex-col p-4">
-              <div className="flex flex-col gap-4 rounded-xl border border-slate-100 bg-slate-50/80 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="kiosk-employee-bar flex shrink-0 flex-col gap-4 rounded-xl border border-slate-100 bg-slate-50/80 p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-center gap-3">
                   {employeePhotoUrl
                     ? <img src={employeePhotoUrl} alt={`${verifiedUser.employee_name} employee reference`} className="h-14 w-14 shrink-0 rounded-full border border-slate-200 object-cover" />
@@ -529,15 +529,15 @@ export default function Attendance({ employeeName, onNavigate, onLoggedOut, kios
                 </button>
               </div>
 
-              <div className="mt-4 flex min-h-0 flex-1 flex-col items-center justify-center gap-3 sm:flex-row sm:items-stretch">
-                <div className="flex min-h-0 w-full max-w-2xl flex-1 flex-col gap-3">
-                  <div className="relative min-h-48 w-full flex-1 overflow-hidden rounded-2xl border border-slate-200 bg-slate-900 lg:min-h-64">
+              <div className="kiosk-camera-layout mt-4 flex min-h-0 flex-1 flex-col items-center justify-center gap-3 sm:flex-row sm:items-stretch">
+                <div className="kiosk-camera-column flex min-h-0 w-full max-w-2xl flex-1 flex-col gap-3">
+                  <div className="kiosk-camera-frame relative min-h-48 w-full flex-1 overflow-hidden rounded-2xl border border-slate-200 bg-slate-900 lg:min-h-64">
                   <video
                     ref={webcam.videoRef}
                     muted
                     autoPlay
                     playsInline
-                    className={`h-full w-full object-cover ${webcam.isActive ? '' : 'hidden'}`}
+                    className={`h-full w-full object-contain ${webcam.isActive ? '' : 'hidden'}`}
                   />
                   {webcam.isActive && (
                     <>
@@ -563,8 +563,10 @@ export default function Attendance({ employeeName, onNavigate, onLoggedOut, kios
                       {blinkStatus}
                     </p>
                   )}
+                </div>
 
-                  <div className="flex w-full shrink-0 flex-wrap justify-center gap-3">
+                <aside className="kiosk-controls flex w-full shrink-0 flex-col justify-center gap-3 sm:w-44">
+                  <div className="kiosk-clock-actions flex w-full shrink-0 flex-wrap justify-center gap-3">
                     {kiosk ? (
                       <>
                         <button
@@ -608,24 +610,24 @@ export default function Attendance({ employeeName, onNavigate, onLoggedOut, kios
                       </button>
                     )}
                   </div>
-                </div>
 
-                {breakActionLabels.length > 0 && (
-                  <aside className="flex w-full shrink-0 flex-col justify-center gap-2 sm:w-36">
-                    <p className="text-center text-[10px] font-bold tracking-[0.2em] text-slate-400">BREAK · FACE MATCH REQUIRED</p>
-                    {breakActionLabels.map((label) => (
-                      <button
-                        key={label}
-                        type="button"
-                        onClick={() => setPendingConfirmation({ kind: 'break', label })}
-                        disabled={isBreakSubmitting || isAutoCapturePending || !kiosk}
-                        className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-sm font-semibold text-amber-700 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {isBreakSubmitting ? 'RECORDING…' : label}
-                      </button>
-                    ))}
-                  </aside>
-                )}
+                  {breakActionLabels.length > 0 && (
+                    <div className="flex w-full flex-col gap-2">
+                      <p className="text-center text-[10px] font-bold tracking-[0.2em] text-slate-400">BREAK · FACE MATCH REQUIRED</p>
+                      {breakActionLabels.map((label) => (
+                        <button
+                          key={label}
+                          type="button"
+                          onClick={() => setPendingConfirmation({ kind: 'break', label })}
+                          disabled={isBreakSubmitting || isAutoCapturePending || !kiosk}
+                          className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-sm font-semibold text-amber-700 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {isBreakSubmitting ? 'RECORDING…' : label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </aside>
               </div>
 
               {(webcam.error || error) && (

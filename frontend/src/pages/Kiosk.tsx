@@ -58,12 +58,12 @@ export default function Kiosk() {
 
   if (device?.status === 'APPROVED') {
     return (
-      <>
-        <header className="flex items-center justify-between bg-indigo-950 px-6 py-3 text-white">
+      <div className="kiosk-app-shell flex h-svh min-h-0 flex-col overflow-hidden">
+        <header className="kiosk-app-header flex shrink-0 items-center justify-between bg-indigo-950 px-6 py-3 text-white">
           <strong>{device.device_name}</strong><span>Attendance kiosk</span>
         </header>
         <Attendance employeeName="" kioskTransport={kioskAttendanceTransport} />
-      </>
+      </div>
     )
   }
 
