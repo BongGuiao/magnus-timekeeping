@@ -3,17 +3,23 @@ import binascii
 from datetime import datetime, timezone
 from uuid import UUID
 
+from anyio import to_thread
 from fastapi import APIRouter, Depends, HTTPException, Response
 from elasticsearch import AsyncElasticsearch
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 
-from app.attendance.application.offline import PrepareOfflineAttendanceUseCase, SyncOfflineAttendanceUseCase
+from app.attendance.application.offline import OfflineReviewActor, PrepareOfflineAttendanceUseCase, SyncOfflineAttendanceUseCase
 from app.attendance.domain.offline import OFFLINE_ACTIONS
-from app.attendance.infrastructure.offline_gateway import SqlAlchemyOfflineAttendanceGateway, event_result, photo_cipher
+from app.attendance.infrastructure.offline_gateway import (
+    SqlAlchemyOfflineAttendanceGateway, can_review_offline_user, event_result, photo_cipher,
+    require_offline_event_access,
+)
+from app.attendance.infrastructure.http_errors import http_errors
 from app.attendance.infrastructure.offline_models import OfflinePunchEventModel
 from app.auth.infrastructure.db_model import UserModel
-from app.auth.infrastructure.dependencies import get_current_user_claims
+from app.auth.application.authorization import GetCurrentAuthorizationUseCase
+from app.auth.infrastructure.dependencies import get_current_authorization_use_case, get_current_user_claims
 from app.audit.infrastructure.dependencies import get_audit_es_client
 from app.attendance.infrastructure.overtime_adapters import CeleryRecentAttendanceRefresher, ElasticsearchAuditTrail
 from app.core import face_recognition_service
@@ -64,10 +70,21 @@ def _actor(claims: dict) -> UUID:
         raise HTTPException(403, "An authenticated employee account is required.") from error
 
 
-def _admin(claims: dict) -> UUID:
-    if claims.get("role") != "admin":
-        raise HTTPException(403, "Administrator access is required for offline punch review.")
-    return UUID(claims["sub"])
+async def get_offline_review_actor(
+    claims: dict = Depends(get_current_user_claims),
+    authorization_use_case: GetCurrentAuthorizationUseCase = Depends(get_current_authorization_use_case),
+) -> OfflineReviewActor:
+    try:
+        actor_id = UUID(str(claims["sub"]))
+    except (ValueError, KeyError, TypeError) as error:
+        raise HTTPException(401, "Invalid user identity in authentication token.") from error
+    authorization = await authorization_use_case.execute(actor_id)
+    is_hr = "HR_ADMIN" in {code.strip().upper() for code in authorization.role_codes}
+    if authorization.employee_id is None or (
+        not is_hr and "attendance.approve_corrections_team" not in authorization.permission_codes
+    ):
+        raise HTTPException(403, "HR Admin or org-unit attendance approval access is required.")
+    return OfflineReviewActor(actor_id, authorization.employee_id, is_hr)
 
 
 def _gateway(uow: GenUnitOfWork = Depends(get_unit_of_work)):
@@ -118,21 +135,39 @@ async def sync_offline(
 async def list_offline_events(
     review: bool = False, limit: int = 50, offset: int = 0,
     claims: dict = Depends(get_current_user_claims), uow: GenUnitOfWork = Depends(get_unit_of_work),
+    authorization_use_case: GetCurrentAuthorizationUseCase = Depends(get_current_authorization_use_case),
 ):
-    actor = _admin(claims) if review else _actor(claims)
+    reviewer = await get_offline_review_actor(claims, authorization_use_case) if review else None
+    actor = reviewer.user_id if reviewer else _actor(claims)
     async with uow:
         if uow.session is None:
             raise RuntimeError("Offline review requires an active transaction.")
         if review:
+            if reviewer is None:
+                raise RuntimeError("Offline review requires a reviewer.")
+            allowed_user_ids = None
+            if not reviewer.organization_wide:
+                candidates = (await uow.session.scalars(
+                    select(UserModel).join(OfflinePunchEventModel, OfflinePunchEventModel.user_id == UserModel.id)
+                    .where(OfflinePunchEventModel.status == "NEEDS_REVIEW",
+                           OfflinePunchEventModel.reviewed_at.is_(None)).distinct()
+                )).all()
+                allowed_user_ids = [
+                    user.id for user in candidates
+                    if await can_review_offline_user(uow.session, reviewer, user)
+                ]
             review_statement = (
                 select(OfflinePunchEventModel, EmployeeModel.employee_no)
                 .outerjoin(UserModel, UserModel.id == OfflinePunchEventModel.user_id)
                 .outerjoin(EmployeeModel, EmployeeModel.id == UserModel.employee_id)
                 .where(OfflinePunchEventModel.status == "NEEDS_REVIEW",
-                       OfflinePunchEventModel.reviewed_at.is_(None))
+                       OfflinePunchEventModel.reviewed_at.is_(None),
+                       OfflinePunchEventModel.user_id != actor)
                 .order_by(OfflinePunchEventModel.received_at.desc())
                 .limit(min(max(limit, 1), 100)).offset(max(offset, 0))
             )
+            if allowed_user_ids is not None:
+                review_statement = review_statement.where(OfflinePunchEventModel.user_id.in_(allowed_user_ids))
             events = (await uow.session.execute(review_statement)).all()
         else:
             own_statement = (
@@ -146,6 +181,7 @@ async def list_offline_events(
         return ResponseEnvelope(data=[{
             **event_result(event), "user_id": str(event.user_id), "action": event.payload["action"],
             **({"employee_code": employee_code} if review else {}),
+            **({"clock_trusted": event.payload.get("clock_trusted") is True} if review else {}),
             "payload": {key: event.payload.get(key) for key in (
                 "device_uuid", "latitude", "longitude", "accuracy", "gps_at", "clock_trusted",
             )}, "review_notes": event.review_notes,
@@ -156,12 +192,34 @@ class ReviewSchema(BaseModel):
     notes: str = Field(min_length=1, max_length=2000)
 
 
+class ApproveSchema(ReviewSchema):
+    capture_time_confirmed: bool
+
+
+@router.post("/events/{event_id}/approve")
+async def approve_offline_event(
+    event_id: UUID, payload: ApproveSchema,
+    actor: OfflineReviewActor = Depends(get_offline_review_actor),
+    gateway: SqlAlchemyOfflineAttendanceGateway = Depends(_gateway),
+    es_client: AsyncElasticsearch | None = Depends(get_audit_es_client),
+):
+    if not payload.capture_time_confirmed:
+        raise HTTPException(422, "Confirm the original captured time before applying this punch.")
+    with http_errors():
+        result = await gateway.approve(event_id, actor, payload.notes)
+    await to_thread.run_sync(CeleryRecentAttendanceRefresher().request_refresh, UUID(result["user_id"]))
+    await ElasticsearchAuditTrail(es_client).record(
+        user_id=actor.user_id, action="APPROVE", resource="offline_attendance",
+        resource_id=str(event_id), after=result,
+    )
+    return ResponseEnvelope(data=result)
+
+
 @router.post("/events/{event_id}/review")
 async def review_offline_event(
-    event_id: UUID, payload: ReviewSchema, claims: dict = Depends(get_current_user_claims),
+    event_id: UUID, payload: ReviewSchema, actor: OfflineReviewActor = Depends(get_offline_review_actor),
     uow: GenUnitOfWork = Depends(get_unit_of_work),
 ):
-    actor = _admin(claims)
     if not payload.notes.strip():
         raise HTTPException(422, "Review notes are required.")
     async with uow:
@@ -171,9 +229,11 @@ async def review_offline_event(
                                          .where(OfflinePunchEventModel.id == event_id).with_for_update())
         if event is None:
             raise HTTPException(404, "Offline event not found.")
+        with http_errors():
+            await require_offline_event_access(uow.session, actor, event)
         if event.status != "NEEDS_REVIEW" or event.reviewed_at:
             raise HTTPException(409, "This event does not require review.")
-        event.reviewed_by, event.reviewed_at = actor, datetime.now(timezone.utc)
+        event.reviewed_by, event.reviewed_at = actor.user_id, datetime.now(timezone.utc)
         event.review_notes = payload.notes.strip()
         event.encrypted_photo = None
         return ResponseEnvelope(data=event_result(event))
@@ -181,15 +241,18 @@ async def review_offline_event(
 
 @router.get("/events/{event_id}/photo")
 async def offline_event_photo(
-    event_id: UUID, claims: dict = Depends(get_current_user_claims),
+    event_id: UUID, actor: OfflineReviewActor = Depends(get_offline_review_actor),
     uow: GenUnitOfWork = Depends(get_unit_of_work),
 ):
-    _admin(claims)
     async with uow:
         if uow.session is None:
             raise RuntimeError("Offline review requires an active transaction.")
         event = await uow.session.get(OfflinePunchEventModel, event_id)
-        if event is None or event.encrypted_photo is None:
+        if event is None:
+            raise HTTPException(404, "No retained review photo is available.")
+        with http_errors():
+            await require_offline_event_access(uow.session, actor, event)
+        if event.encrypted_photo is None:
             raise HTTPException(404, "No retained review photo is available.")
         return Response(photo_cipher().decrypt(event.encrypted_photo), media_type="image/jpeg",
                         headers={"Cache-Control": "no-store"})

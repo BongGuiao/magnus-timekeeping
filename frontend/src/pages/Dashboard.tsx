@@ -203,6 +203,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     && roleCode === 'HR_ADMIN' && canReadOrgAttendance
   const isHrAdminDashboard = role === 'administrator'
     && roleCode === 'HR_ADMIN' && getAvailableRoleCodes().includes('HR_ADMIN')
+  const canReviewOfflineAttendance = isHrAdminDashboard || hasPermission('attendance.approve_corrections_team')
   const isSupervisorReturnDashboard = role === 'supervisor'
     && roleCode === 'SUPERVISOR' && getAvailableRoleCodes().includes('SUPERVISOR')
   const regularization = useRegularizationDashboard(isHrAdminDashboard)
@@ -1115,6 +1116,10 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     open: isCorrectionApprovalOpen, controls: 'supervisor-attendance-corrections',
     onClick: () => toggleTeamReview(isCorrectionApprovalOpen, () => setIsCorrectionApprovalOpen(true)),
   })
+  if (canReviewOfflineAttendance) teamReviews.push({
+    id: 'offline', label: 'Offline attendance review', open: isOfflineReviewOpen, controls: 'offline-attendance-review',
+    onClick: () => toggleTeamReview(isOfflineReviewOpen, () => setIsOfflineReviewOpen(true)),
+  })
   if (role === 'supervisor' && hasSupervisorRoleCode && canReviewTeamAttendance) teamReviews.push({
     id: 'locations', label: 'Team punch locations',
     open: isTeamLocationsOpen, controls: 'team-punch-locations',
@@ -1204,7 +1209,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     onClick: () => toggleEmployeePanel('updates'),
   })
   employeeActions.push(...teamReviews
-    .filter((item) => ['leave', 'invalid', 'overtime', 'ob', 'correction'].includes(item.id))
+    .filter((item) => ['leave', 'invalid', 'overtime', 'ob', 'correction', 'offline'].includes(item.id))
     .map((item) => ({ ...item, id: `review-${item.id}`, label: `Review ${item.label}` })))
 
   const adminMetrics: TeamOverviewItem[] = visibleMetrics
@@ -1245,6 +1250,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
       open: isPendingListOpen,
       onClick: () => toggleTeamReview(isPendingListOpen, () => setIsPendingListOpen(true)),
     })
+    adminReviewItems.push(...teamReviews.filter((item) => item.id === 'offline'))
     if (canResolveAttendanceExceptions) {
       const deviceIndex = adminReviewItems.findIndex((item) => item.id === 'devices')
       adminReviewItems.splice(deviceIndex < 0 ? adminReviewItems.length : deviceIndex, 0, {
@@ -1261,10 +1267,6 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
       })
     }
     adminReviews.push(...adminReviewItems)
-    adminReviews.push({
-      id: 'offline', label: 'Offline attendance review', open: isOfflineReviewOpen, controls: 'offline-attendance-review',
-      onClick: () => toggleTeamReview(isOfflineReviewOpen, () => setIsOfflineReviewOpen(true)),
-    })
   }
   if (canResolveAttendanceExceptions) adminReviews.push({
     id: 'attendance-exceptions', label: 'Resolve Attendance Exceptions',
@@ -1412,7 +1414,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
           </section>
         )}
 
-        {isAdmin && role === 'administrator' && (
+        {canReviewOfflineAttendance && (
           <div id="offline-attendance-review" hidden={!isOfflineReviewOpen}><OfflineAttendanceReviewPanel /></div>
         )}
         {canResolveAttendanceExceptions && (

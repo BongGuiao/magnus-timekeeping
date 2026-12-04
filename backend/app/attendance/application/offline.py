@@ -1,9 +1,17 @@
+from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
 from anyio import to_thread
 from app.attendance.application.ports import AuditTrail, RecentAttendanceRefresher
 from app.core.generics.uc_base import BaseUseCase
+
+
+@dataclass(frozen=True)
+class OfflineReviewActor:
+    user_id: UUID
+    employee_id: UUID
+    organization_wide: bool
 
 
 class OfflineAttendanceGateway(Protocol):

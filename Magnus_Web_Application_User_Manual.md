@@ -174,7 +174,11 @@ The selected reviewer is saved at submission. Later org-chart changes do not aut
 
 1. Sign in with the assigned approver account. On Dashboard, open the relevant team review: Leave, Overtime, Official business, Attendance corrections or Invalid attendance, as available.
 
-For offline attendance review, an administrator can load pending events and identify the employee by code and user ID. A missing employee link is shown as **Unavailable**; marking an event reviewed does not apply the punch.
+For **Offline attendance review**, HR Admins can review other employees' pending events; org-unit approvers see only employees currently routed to them by the organization hierarchy. Nobody may approve their own punch. Identify the employee by code and user ID; a missing employee link is shown as **Unavailable**.
+
+To accept an event, verify its photo, action and original **Captured (Philippine time)** timestamp, enter review notes, select the confirmation checkbox, then choose **Approve and apply offline punch**. Approve related punches in captured-time order, starting with clock-in. Successful approval writes the punch at its captured time, records the reviewer and notes, and removes it from the review list. Refresh Attendance In and Out to see it. Approval may confirm a lost phone clock reference, but it does not bypass face, GPS, device, schedule, punch-sequence, duplicate or locked/finalized/processed-payroll checks. Blocked events remain pending with their photo; resolve them through the HR correction process.
+
+**Mark reviewed (no payroll changes)** only closes the review and never applies attendance. Both successful actions remove the retained face photo. Previously closed reviews cannot be applied through this action; use HR corrections instead. Deploy the backend and web frontend together; no database migration or employee mobile update is required for this approval action.
 
 2. Review the employee, date, request, reason and supporting information. For overtime and rest-day work, open Overtime; the panel identifies Rest-day work and allows an approved amount up to the requested amount or rejection.
 

@@ -7,7 +7,7 @@ const ts = require('typescript')
 const React = require('react')
 const { renderToStaticMarkup } = require('react-dom/server')
 
-function renderEvent(employeeCode) {
+function panel(employeeCode, api = {}) {
   const source = readFileSync(join(__dirname, '..', 'src', 'features', 'attendance', 'OfflineAttendanceReviewPanel.tsx'), 'utf8')
   const code = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
@@ -19,15 +19,43 @@ function renderEvent(employeeCode) {
   }
   const moduleExports = {}
   let stateIndex = 0
+  const states = [[event], true, false, null, {}, {}, null]
   runInNewContext(code, {
     exports: moduleExports,
+    Error,
     require(name) {
-      if (name === 'react') return { ...React, useState: (initial) => [stateIndex++ === 0 ? [event] : initial, () => {}] }
+      if (name === 'react') return { ...React, useState: () => {
+        const index = stateIndex++
+        return [states[index], (value) => { states[index] = typeof value === 'function' ? value(states[index]) : value }]
+      } }
+      if (name === '../../lib/offlineAttendanceApi') return api
       if (name.startsWith('../../lib/')) return {}
       return require(name)
     },
   })
-  return renderToStaticMarkup(React.createElement(moduleExports.default))
+  return () => {
+    stateIndex = 0
+    return moduleExports.default()
+  }
+}
+
+function renderEvent(code) {
+  return renderToStaticMarkup(panel(code)())
+}
+
+function find(tree, predicate) {
+  if (!tree || typeof tree !== 'object') return null
+  if (predicate(tree)) return tree
+  for (const child of React.Children.toArray(tree.props?.children)) {
+    const result = find(child, predicate)
+    if (result) return result
+  }
+  return null
+}
+
+function fillApproval(render) {
+  find(render(), (node) => node.type === 'textarea').props.onChange({ target: { value: 'Verified original punch' } })
+  find(render(), (node) => node.props.type === 'checkbox').props.onChange({ target: { checked: true } })
 }
 
 test('review displays the employee code and preserves the user ID', () => {
@@ -38,4 +66,69 @@ test('review displays the employee code and preserves the user ID', () => {
 
 test('review identifies an unavailable employee code', () => {
   assert.match(renderEvent(null), /Employee code: Unavailable/)
+})
+
+test('approval requires notes and time confirmation, then reports an applied punch', async () => {
+  const calls = []
+  const render = panel('EMP-001', { approveOfflineEvent: async (...args) => { calls.push(args) } })
+  let button = find(render(), (node) => node.props.children === 'Approve and apply offline punch')
+  assert.equal(button.props.disabled, true)
+  fillApproval(render)
+  button = find(render(), (node) => node.props.children === 'Approve and apply offline punch')
+  assert.equal(button.props.disabled, false)
+  button.props.onClick()
+  await new Promise(setImmediate)
+  assert.deepEqual(calls, [['event-1', 'Verified original punch']])
+  const html = renderToStaticMarkup(render())
+  assert.match(html, /approved and applied to attendance/)
+  assert.doesNotMatch(html, /Employee code: EMP-001/)
+})
+
+test('failed approval keeps the event available and does not report success', async () => {
+  const render = panel('EMP-001', { approveOfflineEvent: async () => { throw new Error('Payroll is locked.') } })
+  fillApproval(render)
+  find(render(), (node) => node.props.children === 'Approve and apply offline punch').props.onClick()
+  await new Promise(setImmediate)
+  const html = renderToStaticMarkup(render())
+  assert.match(html, /Payroll is locked/)
+  assert.match(html, /Employee code: EMP-001/)
+  assert.doesNotMatch(html, /approved and applied to attendance/)
+})
+
+test('mark reviewed remains separate and never calls approval', async () => {
+  let reviews = 0
+  const render = panel('EMP-001', {
+    reviewOfflineEvent: async () => { reviews++ },
+    approveOfflineEvent: async () => { assert.fail('Unexpected punch approval') },
+  })
+  find(render(), (node) => node.type === 'textarea').props.onChange({ target: { value: 'Handled by correction' } })
+  find(render(), (node) => node.props.children === 'Mark reviewed (no payroll changes)').props.onClick()
+  await new Promise(setImmediate)
+  assert.equal(reviews, 1)
+  assert.match(renderToStaticMarkup(render()), /No attendance punch was applied/)
+})
+
+test('approval API sends confirmation and rejects responses without applied attendance', async () => {
+  const source = readFileSync(join(__dirname, '..', 'src', 'lib', 'offlineAttendanceApi.ts'), 'utf8')
+  const moduleExports = {}
+  let result = { event_id: 'event-1', status: 'ACCEPTED', attendance_id: 'attendance-1' }
+  let requested
+  runInNewContext(ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText, {
+    exports: moduleExports,
+    require(name) {
+      if (name === './apiClient') return { apiClient: { post: async (...args) => {
+        requested = args
+        return { data: { data: result } }
+      } } }
+      return require(name)
+    },
+  })
+  await moduleExports.approveOfflineEvent('event-1', 'Verified')
+  assert.equal(requested[0], '/attendance/offline/events/event-1/approve')
+  assert.equal(requested[1].capture_time_confirmed, true)
+  assert.equal(requested[1].notes, 'Verified')
+  result = { ...result, attendance_id: null }
+  await assert.rejects(moduleExports.approveOfflineEvent('event-1', 'Verified'), /did not confirm/)
 })

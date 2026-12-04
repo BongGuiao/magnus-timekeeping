@@ -4,6 +4,7 @@ import json
 import logging
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
+from typing import Any
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -16,12 +17,14 @@ from cryptography.exceptions import InvalidSignature
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.attendance.application.offline import OfflineReviewActor
 from app.attendance.application.use_case import (
     ClockAttendanceInputDTO, ClockAttendanceUseCase, GetLastAttendanceInputDTO,
     GetLastAttendanceUseCase, RecordBreakInputDTO, RecordBreakUseCase,
     get_last_punch_time, lock_attendance_user,
 )
 from app.attendance.domain.authorized_sites import build_authorized_sites
+from app.attendance.domain.exceptions import ConflictError, PermissionDeniedError, RecordNotFoundError
 from app.attendance.domain.offline import (
     OFFLINE_LIFETIME, circle_contains, event_message, fingerprint,
     parse_instant, validate_capture,
@@ -31,6 +34,7 @@ from app.attendance.infrastructure.db_model import AttendanceModel
 from app.attendance.infrastructure.attendance_merge_queries import not_merged_source
 from app.attendance.infrastructure.offline_models import OfflinePermitModel, OfflinePunchEventModel
 from app.auth.infrastructure.db_model import UserModel
+from app.auth.infrastructure.approval_routing import ApprovalRoutingError, resolve_org_unit_approver
 from app.core.config import settings
 from app.core.generics.uow import GenUnitOfWork
 from app.filemaintenance.devices.application.device_proof import _decode_base64url, _jwk_public_key
@@ -42,6 +46,34 @@ from app.filemaintenance.payroll_cutoffs.infrastructure.employee_cutoff_result_d
 
 logger = logging.getLogger(__name__)
 PH = ZoneInfo("Asia/Manila")
+
+
+async def can_review_offline_user(
+    session: AsyncSession, actor: OfflineReviewActor, user: UserModel,
+) -> bool:
+    if user.id == actor.user_id or user.employee_id == actor.employee_id:
+        return False
+    if actor.organization_wide:
+        return True
+    if user.employee_id is None:
+        return False
+    try:
+        approver = await resolve_org_unit_approver(
+            session, user.employee_id, datetime.now(PH).date(),
+            "attendance.approve_corrections_team",
+        )
+    except ApprovalRoutingError as error:
+        logger.warning("Offline review routing unavailable for user %s: %s", user.id, error)
+        return False
+    return approver.employee_id == actor.employee_id
+
+
+async def require_offline_event_access(
+    session: AsyncSession, actor: OfflineReviewActor, event: OfflinePunchEventModel,
+) -> None:
+    user = await session.get(UserModel, event.user_id)
+    if user is None or not await can_review_offline_user(session, actor, user):
+        raise PermissionDeniedError("Only HR Admin or the employee's current org-unit approver may review another employee's offline punch.")
 
 
 def snapshot_json(value: dict) -> dict:
@@ -169,6 +201,58 @@ class SqlAlchemyOfflineAttendanceGateway:
             and device.revoked_at is None and device.platform in ("ANDROID", "IOS")
         )
 
+    async def approve(self, event_id: UUID, actor: OfflineReviewActor, notes: str) -> dict:
+        if not notes.strip():
+            raise ConflictError("Approval notes and capture-time confirmation are required.")
+        async with self._uow as uow:
+            session = uow.session
+            if session is None:
+                raise RuntimeError("Offline approval requires an active transaction.")
+            event = await session.get(OfflinePunchEventModel, event_id)
+            if event is None:
+                raise RecordNotFoundError("Offline event not found.")
+            await require_offline_event_access(session, actor, event)
+            try:
+                user, device, _ = await self._device(session, event.user_id, event.payload["device_uuid"])
+            except ValueError as error:
+                raise ConflictError(str(error)) from error
+            await lock_attendance_user(session, user.id, user.employee_id)
+            event = await session.scalar(
+                select(OfflinePunchEventModel).where(OfflinePunchEventModel.id == event_id)
+                .with_for_update().execution_options(populate_existing=True)
+            )
+            if event is None:
+                raise RecordNotFoundError("Offline event not found.")
+            if event.status != "NEEDS_REVIEW" or event.reviewed_at is not None:
+                raise ConflictError("This event is already accepted, rejected, or reviewed. Refresh the list.")
+            if event.encrypted_photo is None:
+                raise ConflictError("No retained photo is available. Use the HR attendance correction process.")
+            permit = await session.get(OfflinePermitModel, event.permit_id)
+            if permit is None or permit.user_id != user.id or permit.device_id != device.id:
+                raise ConflictError("Offline authorization does not belong to this employee and device.")
+            image = photo_cipher().decrypt(event.encrypted_photo)
+            if hashlib.sha256(image).hexdigest() != event.payload.get("photo_hash"):
+                raise ConflictError("The retained photo does not match the offline event.")
+            reviewed_at = datetime.now(timezone.utc)
+            review = {
+                "reviewed_by": str(actor.user_id),
+                "reviewed_at": reviewed_at.isoformat(),
+                "notes": notes.strip(),
+                "original_reason": event.reason,
+                "capture_time_confirmed": True,
+                "clock_reference_overridden": event.payload.get("clock_trusted") is not True,
+            }
+            try:
+                validate_capture(event.payload, permit.snapshot, event.received_at)
+                await self._apply(session, user, device, permit, event, image, review=review)
+            except ValueError as error:
+                raise ConflictError(f"Offline punch was not applied: {error}") from error
+            event.reviewed_by = actor.user_id
+            event.reviewed_at = reviewed_at
+            event.review_notes = notes.strip()
+            await session.flush()
+            return {**event_result(event), "user_id": str(user.id), "review": review}
+
     async def ingest(self, user_id: UUID, payload_json: str, signature: str, image: bytes) -> dict:
         payload = json.loads(payload_json)
         if not isinstance(payload, dict) or payload.get("user_id") != str(user_id):
@@ -242,11 +326,12 @@ class SqlAlchemyOfflineAttendanceGateway:
     async def _apply(
         self, session: AsyncSession, user: UserModel, device: DeviceModel,
         permit: OfflinePermitModel, event: OfflinePunchEventModel, image: bytes,
+        *, review: dict[str, Any] | None = None,
     ) -> None:
         payload = event.payload
         if not self._approved(user, device):
             raise ValueError("Employee/device eligibility changed. HR review is required.")
-        if payload.get("clock_trusted") is not True:
+        if payload.get("clock_trusted") is not True and review is None:
             raise ValueError("The device clock changed or its time reference was lost. HR review is required.")
         if fingerprint(await self._policy(session, user.employee_id, event.captured_at)) != fingerprint(permit.snapshot["geofences"]):
             raise ValueError("Authorized location rules changed. HR review is required.")
@@ -296,13 +381,20 @@ class SqlAlchemyOfflineAttendanceGateway:
             ).limit(1))
             if processed or cutoff.locked_at or cutoff.attendance_finalized_at or cutoff.status not in ("SCHEDULED", "OPEN"):
                 raise ValueError("Payroll is locked, finalized, or already processed. HR review is required; payroll was not changed.")
-        metadata = {"offline_event_id": str(event.id), "captured_at": event.captured_at.isoformat(),
-                    "received_at": event.received_at.isoformat(), "device_uuid": device.device_uuid}
+        metadata: dict[str, Any] = {
+            "offline_event_id": str(event.id), "captured_at": event.captured_at.isoformat(),
+            "received_at": event.received_at.isoformat(), "device_uuid": device.device_uuid,
+        }
+        actor_id = None
+        if review is not None:
+            metadata["offline_approval"] = review
+            actor_id = UUID(review["reviewed_by"])
         if payload["action"] in ("clock_in", "clock_out"):
             result = await clock.execute(ClockAttendanceInputDTO(
                 user_id=user.id, image_bytes=image, captured_at=event.captured_at,
                 requested_action=payload["action"], clock_out_confirmed=payload["action"] == "clock_out",
                 device_approved=True, enforce_geofence=True, allow_wfh=True,
+                actor_id=actor_id,
                 latitude=payload["latitude"], longitude=payload["longitude"], gps_accuracy_meters=payload["accuracy"],
                 clock_channel={"channel": "mobile", "offline": True}, punch_metadata=metadata,
             ))
@@ -317,10 +409,13 @@ class SqlAlchemyOfflineAttendanceGateway:
                 user_id=user.id, image_bytes=image, captured_at=event.captured_at, break_type=payload["action"],
                 device_proof={"device_uuid": device.device_uuid, "offline_event_id": str(event.id)},
                 punch_metadata=metadata,
+                actor_id=actor_id,
             ))
         await session.flush()
         record = await session.scalar(select(AttendanceModel).where(
                                       AttendanceModel.user_id == user.id, not_merged_source())
                                       .order_by(AttendanceModel.clock_in_at.desc().nullslast()).limit(1))
-        event.attendance_id = record.id if record else None
+        if record is None:
+            raise ValueError("The applied offline punch has no attendance record.")
+        event.attendance_id = record.id
         event.status, event.reason, event.encrypted_photo = "ACCEPTED", None, None

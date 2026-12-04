@@ -68,6 +68,7 @@ function dashboard(role, permissions, admin = false, onNavigate, apiOverrides = 
     },
     '../lib/attendanceApi': { fetchSupervisorInvalidAttendance: async () => [], ...apiOverrides.attendance },
     '../lib/employeeRelatedApi': { getManilaDate: () => '2026-11-25' },
+    '../lib/punchedEmployeesCsv': {},
     '../lib/leaveApi': { fetchSupervisorPendingLeaves: async () => [], formatLeaveBalance: () => '', ...apiOverrides.leave },
     '../lib/deviceApi': {}, '../lib/dashboardContentApi': {},
     '../features/employees/RegularizationDashboard': {
@@ -200,7 +201,7 @@ for (const role of ['supervisor', 'manager']) {
     const { tree, overview, html } = dashboard(role, permissions)()
     assert.deepEqual(Array.from(overview.props.reviews, (item) => item.id),
       [...(role === 'supervisor' ? ['leave-reversal', 'overtime-reversal'] : []),
-        'leave', 'invalid', 'overtime', 'ob', 'correction', ...(role === 'supervisor' ? ['locations'] : [])])
+        'leave', 'invalid', 'overtime', 'ob', 'correction', 'offline', ...(role === 'supervisor' ? ['locations'] : [])])
     assert.equal(overview.props.metrics.length, 5)
     assert.equal(overview.props.metrics.find((item) => item.id === 'missing-in').label, 'Recorded absences')
     assert.ok(!html.includes('Missing clock-in'))
@@ -392,7 +393,7 @@ test('Administrator metrics and review categories are permission-filtered and mu
   }
   const limited = dashboard('administrator', [], true)().overview
   assert.deepEqual(Array.from(limited.props.metrics, (item) => item.id), ['absence-alerts'])
-  assert.deepEqual(Array.from(limited.props.reviews, (item) => item.id), ['devices', 'offline'])
+  assert.deepEqual(Array.from(limited.props.reviews, (item) => item.id), ['devices'])
   const approvalOnly = dashboard('administrator', ['leave.approve_team'], true)().overview
   assert.ok(approvalOnly.props.reviews.some((item) => item.id === 'assigned-leave'))
   assert.ok(!approvalOnly.props.reviews.some((item) => item.id === 'leave'))
@@ -485,7 +486,7 @@ test('Employee without module rights sees no restricted actions, metrics, or pan
 
 test('employee approvers can open assigned reviews without leaving another employee panel open', async () => {
   const render = dashboard('employee', [...employeePermissions, ...permissions])
-  const expected = ['review-leave', 'review-invalid', 'review-overtime', 'review-ob', 'review-correction']
+  const expected = ['review-leave', 'review-invalid', 'review-overtime', 'review-ob', 'review-correction', 'review-offline']
   assert.deepEqual(
     Array.from(render().overview.props.reviews.filter((item) => item.id.startsWith('review-')), (item) => item.id),
     expected,

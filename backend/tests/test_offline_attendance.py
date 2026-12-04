@@ -19,6 +19,9 @@ from app.attendance.infrastructure.offline_gateway import (
     SqlAlchemyOfflineAttendanceGateway, TransactionAttendanceUow, photo_cipher, snapshot_json,
 )
 from app.attendance.infrastructure.offline_models import OfflinePermitModel, OfflinePunchEventModel
+from app.attendance.application.offline import OfflineReviewActor
+from app.attendance.domain.exceptions import ConflictError, PermissionDeniedError
+from app.auth.infrastructure.db_model import UserModel
 from app.core.config import settings
 
 
@@ -138,6 +141,9 @@ class OfflineReviewListTests(unittest.IsolatedAsyncioTestCase):
         result = await list_offline_events(
             review=True, limit=50, offset=0,
             claims={"sub": str(actor_id), "role": "admin"}, uow=FakeUow(session),
+            authorization_use_case=SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(
+                employee_id=uuid4(), role_codes=["HR_ADMIN"], permission_codes=[],
+            ))),
         )
         self.assertEqual([item["employee_code"] for item in result.data], ["EMP-001", None])
         self.assertEqual(result.data[0]["user_id"], str(user_id))
@@ -164,6 +170,275 @@ class OfflineReviewListTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("employee_code", result.data[0])
         self.assertEqual(result.data[0]["user_id"], str(user_id))
         self.assertIn("offline_punch_events.user_id", str(session.scalars.await_args.args[0]))
+
+
+class OfflineApprovalTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.actor = OfflineReviewActor(uuid4(), uuid4(), True)
+        self.user = SimpleNamespace(id=uuid4(), employee_id=uuid4(), is_active=True, account_status="ACTIVE")
+        self.device = SimpleNamespace(
+            id=uuid4(), device_uuid="phone", platform="ANDROID", is_active=True,
+            registration_status="APPROVED", revoked_at=None,
+        )
+        self.now = datetime.now(timezone.utc)
+        self.image = b"retained review photo"
+        self.payload = {
+            "user_id": str(self.user.id), "device_uuid": "phone", "action": "clock_out",
+            "clock_trusted": False, "captured_at": self.now.isoformat(), "gps_at": self.now.isoformat(),
+            "latitude": 14.6, "longitude": 121, "accuracy": 10, "sequence": 1,
+            "photo_hash": hashlib.sha256(self.image).hexdigest(),
+        }
+        self.permit = OfflinePermitModel(
+            id=uuid4(), user_id=self.user.id, device_id=self.device.id,
+            snapshot={"issued_at": (self.now - timedelta(hours=1)).isoformat(),
+                      "expires_at": (self.now + timedelta(hours=1)).isoformat()},
+        )
+        self.event = OfflinePunchEventModel(
+            id=uuid4(), user_id=self.user.id, permit_id=self.permit.id,
+            status="NEEDS_REVIEW", reason="The device clock reference was lost.",
+            captured_at=self.now, received_at=self.now, payload=self.payload,
+            encrypted_photo=photo_cipher().encrypt(self.image),
+        )
+        self.session = FakeSession()
+        self.session.get = AsyncMock(side_effect=lambda model, key: {
+            UserModel: self.user, OfflinePunchEventModel: self.event, OfflinePermitModel: self.permit,
+        }.get(model))
+        self.session.scalar = AsyncMock(return_value=self.event)
+        self.gateway = SqlAlchemyOfflineAttendanceGateway(FakeUow(self.session), Mock())
+        self.gateway._device = AsyncMock(return_value=(self.user, self.device, None))
+        self.gateway._apply = AsyncMock(side_effect=self.apply)
+        self.lock = patch("app.attendance.infrastructure.offline_gateway.lock_attendance_user", new=AsyncMock())
+        self.lock.start()
+        self.addCleanup(self.lock.stop)
+
+    async def apply(self, session, user, device, permit, event, image, *, review):
+        self.assertEqual(image, self.image)
+        event.status, event.reason, event.encrypted_photo = "ACCEPTED", None, None
+        event.attendance_id = uuid4()
+
+    async def test_hr_approval_applies_original_event_and_records_review(self):
+        result = await self.gateway.approve(self.event.id, self.actor, " Verified actual clock-out ")
+        self.assertEqual(result["status"], "ACCEPTED")
+        self.assertEqual(result["captured_at"], self.now.isoformat())
+        self.assertEqual(self.event.reviewed_by, self.actor.user_id)
+        self.assertIsNotNone(self.event.reviewed_at)
+        self.assertEqual(self.event.review_notes, "Verified actual clock-out")
+        review = self.gateway._apply.await_args.kwargs["review"]
+        self.assertTrue(review["clock_reference_overridden"])
+        self.assertTrue(review["capture_time_confirmed"])
+        self.assertEqual(review["original_reason"], "The device clock reference was lost.")
+        self.assertIsNone(self.event.encrypted_photo)
+        self.assertTrue(self.session.scalar.await_args.args[0]._for_update_arg is not None)
+
+    async def test_duplicate_closed_or_photo_less_events_cannot_be_applied(self):
+        for changes in (
+            {"status": "ACCEPTED"}, {"status": "REJECTED"}, {"reviewed_at": self.now},
+            {"encrypted_photo": None},
+        ):
+            with self.subTest(changes=changes):
+                old = {key: getattr(self.event, key) for key in changes}
+                for key, value in changes.items():
+                    setattr(self.event, key, value)
+                with self.assertRaises(ConflictError):
+                    await self.gateway.approve(self.event.id, self.actor, "Verified")
+                for key, value in old.items():
+                    setattr(self.event, key, value)
+        self.gateway._apply.assert_not_awaited()
+
+    async def test_invalid_photo_or_capture_time_cannot_be_approved(self):
+        for changes in (
+            {"photo_hash": "0" * 64},
+            {"captured_at": (self.now + timedelta(days=2)).isoformat()},
+        ):
+            original = self.event.payload
+            self.event.payload = {**original, **changes}
+            with self.subTest(changes=changes), self.assertRaises(ConflictError):
+                await self.gateway.approve(self.event.id, self.actor, "Verified")
+            self.event.payload = original
+        self.gateway._apply.assert_not_awaited()
+
+    async def test_self_or_unassigned_approver_cannot_apply(self):
+        from app.auth.infrastructure.approval_routing import OrgUnitApprover
+        self_actor = OfflineReviewActor(self.user.id, self.user.employee_id, True)
+        with self.assertRaises(PermissionDeniedError):
+            await self.gateway.approve(self.event.id, self_actor, "Verified")
+        team_actor = OfflineReviewActor(self.actor.user_id, self.actor.employee_id, False)
+        with patch("app.attendance.infrastructure.offline_gateway.resolve_org_unit_approver",
+                   new=AsyncMock(return_value=OrgUnitApprover(uuid4(), uuid4(), uuid4()))):
+            with self.assertRaises(PermissionDeniedError):
+                await self.gateway.approve(self.event.id, team_actor, "Verified")
+        self.gateway._apply.assert_not_awaited()
+
+    async def test_team_list_filters_scope_before_pagination(self):
+        from app.auth.infrastructure.approval_routing import OrgUnitApprover
+        from app.attendance.infrastructure.offline_router import list_offline_events
+
+        actor_id, employee_id = uuid4(), uuid4()
+        other_user = SimpleNamespace(id=uuid4(), employee_id=uuid4())
+        self.session.scalars = AsyncMock(return_value=SimpleNamespace(all=lambda: [self.user, other_user]))
+        self.session.execute = AsyncMock(return_value=SimpleNamespace(all=lambda: []))
+        use_case = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(
+            employee_id=employee_id, role_codes=["EMPLOYEE"],
+            permission_codes=["attendance.approve_corrections_team"],
+        )))
+        with patch("app.attendance.infrastructure.offline_gateway.resolve_org_unit_approver",
+                   new=AsyncMock(side_effect=[
+                       OrgUnitApprover(employee_id, uuid4(), uuid4()),
+                       OrgUnitApprover(uuid4(), uuid4(), uuid4()),
+                   ])):
+            await list_offline_events(True, 1, 0, {"sub": str(actor_id)}, FakeUow(self.session), use_case)
+        statement = self.session.execute.await_args.args[0]
+        parameters = statement.compile().params
+        self.assertIn([self.user.id], list(parameters.values()))
+        self.assertNotIn([other_user.id], list(parameters.values()))
+
+    async def test_photo_and_mark_reviewed_use_the_same_event_scope(self):
+        from app.attendance.infrastructure.offline_router import ReviewSchema, offline_event_photo, review_offline_event
+        from app.auth.infrastructure.approval_routing import OrgUnitApprover
+        from fastapi import HTTPException
+
+        actor = OfflineReviewActor(self.actor.user_id, self.actor.employee_id, False)
+        with patch("app.attendance.infrastructure.offline_gateway.resolve_org_unit_approver",
+                   new=AsyncMock(return_value=OrgUnitApprover(uuid4(), uuid4(), uuid4()))):
+            for operation in (
+                offline_event_photo(self.event.id, actor, FakeUow(self.session)),
+                review_offline_event(self.event.id, ReviewSchema(notes="Reviewed"), actor, FakeUow(self.session)),
+            ):
+                with self.assertRaises(HTTPException) as error:
+                    await operation
+                self.assertEqual(error.exception.status_code, 403)
+        self.assertIsNone(self.event.reviewed_at)
+        self.assertIsNotNone(self.event.encrypted_photo)
+
+    async def test_current_org_unit_approver_can_apply(self):
+        from app.auth.infrastructure.approval_routing import OrgUnitApprover
+        actor = OfflineReviewActor(self.actor.user_id, self.actor.employee_id, False)
+        with patch("app.attendance.infrastructure.offline_gateway.resolve_org_unit_approver",
+                   new=AsyncMock(return_value=OrgUnitApprover(actor.employee_id, uuid4(), uuid4()))):
+            result = await self.gateway.approve(self.event.id, actor, "Verified")
+        self.assertEqual(result["status"], "ACCEPTED")
+
+    async def test_failed_validation_keeps_event_pending_and_photo_retained(self):
+        self.gateway._apply.side_effect = ValueError("Payroll is locked.")
+        with self.assertRaisesRegex(ConflictError, "Payroll is locked"):
+            await self.gateway.approve(self.event.id, self.actor, "Verified")
+        self.assertEqual(self.event.status, "NEEDS_REVIEW")
+        self.assertIsNone(self.event.reviewed_at)
+        self.assertIsNotNone(self.event.encrypted_photo)
+
+    async def test_approval_endpoint_requires_confirmation_and_refreshes_after_success(self):
+        from fastapi import HTTPException
+        from app.attendance.infrastructure.offline_router import ApproveSchema, approve_offline_event
+        gateway = SimpleNamespace(approve=AsyncMock(return_value={
+            "event_id": str(self.event.id), "user_id": str(self.user.id),
+            "status": "ACCEPTED", "attendance_id": str(uuid4()),
+        }))
+        with self.assertRaises(HTTPException) as error:
+            await approve_offline_event(self.event.id, ApproveSchema(notes="Verified", capture_time_confirmed=False),
+                                        self.actor, gateway, None)
+        self.assertEqual(error.exception.status_code, 422)
+        gateway.approve.assert_not_awaited()
+        with patch("app.attendance.infrastructure.offline_router.CeleryRecentAttendanceRefresher") as refresher, \
+             patch("app.attendance.infrastructure.offline_router.ElasticsearchAuditTrail") as audit:
+            audit.return_value.record = AsyncMock()
+            await approve_offline_event(self.event.id, ApproveSchema(notes="Verified", capture_time_confirmed=True),
+                                        self.actor, gateway, None)
+        refresher.return_value.request_refresh.assert_called_once_with(self.user.id)
+        self.assertEqual(audit.return_value.record.await_args.kwargs["user_id"], self.actor.user_id)
+
+    async def test_current_authorization_not_token_admin_role_controls_access(self):
+        from fastapi import HTTPException
+        from app.attendance.infrastructure.offline_router import get_offline_review_actor
+        authorization = SimpleNamespace(
+            employee_id=self.actor.employee_id, role_codes=["SYSTEM_ADMIN"], permission_codes=[],
+        )
+        use_case = SimpleNamespace(execute=AsyncMock(return_value=authorization))
+        with self.assertRaises(HTTPException) as error:
+            await get_offline_review_actor({"sub": str(self.actor.user_id), "role": "admin"}, use_case)
+        self.assertEqual(error.exception.status_code, 403)
+        authorization.role_codes = ["HR_ADMIN"]
+        self.assertTrue((await get_offline_review_actor({"sub": str(self.actor.user_id)}, use_case)).organization_wide)
+        authorization.role_codes = ["EMPLOYEE"]
+        authorization.permission_codes = ["attendance.approve_corrections_team"]
+        self.assertFalse((await get_offline_review_actor({"sub": str(self.actor.user_id)}, use_case)).organization_wide)
+
+    async def test_clock_override_still_calls_the_full_clock_validation_pipeline(self):
+        from dataclasses import asdict
+        from app.attendance.application.use_case import PUNCH_FIELDS, ScheduleDayConfiguration
+
+        previous = self.now - timedelta(hours=2)
+        latest = SimpleNamespace(**{field: None for field in PUNCH_FIELDS})
+        latest.clock_in_at, latest.work_date, latest.is_locked = previous, self.now.date(), False
+        schedule = ScheduleDayConfiguration(work_type="REG", expected_clock_in_at=None, expected_clock_out_at=None)
+        fence = {"shape": "CIRCLE", "latitude": 14.6, "longitude": 121,
+                 "radius_meters": 100, "maximum_gps_accuracy_meters": 30}
+        self.permit.snapshot.update(geofences=[fence], schedules={self.now.date().isoformat(): snapshot_json(asdict(schedule))})
+        self.event.payload["previous_at"] = previous.isoformat()
+        self.session.scalar.side_effect = [latest, SimpleNamespace(id=uuid4())]
+        self.session.scalars = AsyncMock(return_value=SimpleNamespace(all=lambda: []))
+        self.gateway._policy = AsyncMock(return_value=[fence])
+        review = {"reviewed_by": str(self.actor.user_id), "capture_time_confirmed": True}
+        with patch("app.attendance.infrastructure.offline_gateway.ClockAttendanceUseCase") as clock:
+            clock.return_value._resolve_schedule_day = AsyncMock(return_value=schedule)
+            clock.return_value.execute = AsyncMock(side_effect=ValueError("Face does not match."))
+            with self.assertRaisesRegex(ValueError, "Face does not match"):
+                await SqlAlchemyOfflineAttendanceGateway._apply(
+                    self.gateway, self.session, self.user, self.device, self.permit, self.event, self.image,
+                    review=review,
+                )
+            clock.return_value.execute.reset_mock(side_effect=True)
+            for cutoff in (
+                SimpleNamespace(id=uuid4(), status="LOCKED", locked_at=self.now, attendance_finalized_at=None),
+                SimpleNamespace(id=uuid4(), status="OPEN", locked_at=None, attendance_finalized_at=self.now),
+                SimpleNamespace(id=uuid4(), status="OPEN", locked_at=None, attendance_finalized_at=None),
+            ):
+                self.session.scalar.side_effect = [latest, uuid4() if cutoff.status == "OPEN" and not cutoff.attendance_finalized_at else None]
+                self.session.scalars.return_value = SimpleNamespace(all=lambda: [cutoff])
+                with self.assertRaisesRegex(ValueError, "Payroll is locked, finalized, or already processed"):
+                    await SqlAlchemyOfflineAttendanceGateway._apply(
+                        self.gateway, self.session, self.user, self.device, self.permit, self.event, self.image,
+                        review=review,
+                    )
+            clock.return_value.execute.assert_not_awaited()
+            self.session.scalar.side_effect = [latest, SimpleNamespace(id=uuid4())]
+            self.session.scalars.return_value = SimpleNamespace(all=lambda: [])
+            clock.return_value.execute.return_value = SimpleNamespace(action="clock_out")
+            await SqlAlchemyOfflineAttendanceGateway._apply(
+                self.gateway, self.session, self.user, self.device, self.permit, self.event, self.image,
+                review=review,
+            )
+        data = clock.return_value.execute.await_args.args[0]
+        self.assertEqual(data.captured_at, self.now)
+        self.assertEqual(data.requested_action, "clock_out")
+        self.assertTrue(data.enforce_geofence)
+        self.assertEqual(data.actor_id, self.actor.user_id)
+        self.assertEqual(data.punch_metadata["offline_approval"], review)
+        self.assertEqual(self.event.status, "ACCEPTED")
+
+    async def test_time_confirmation_does_not_override_device_gps_or_sequence_failures(self):
+        fence = {"shape": "CIRCLE", "latitude": 14.6, "longitude": 121,
+                 "radius_meters": 100, "maximum_gps_accuracy_meters": 30}
+        self.permit.snapshot["geofences"] = [fence]
+        self.gateway._policy = AsyncMock(return_value=[fence])
+        review = {"reviewed_by": str(self.actor.user_id), "capture_time_confirmed": True}
+        self.device.is_active = False
+        with self.assertRaisesRegex(ValueError, "eligibility"):
+            await SqlAlchemyOfflineAttendanceGateway._apply(
+                self.gateway, self.session, self.user, self.device, self.permit, self.event, self.image, review=review,
+            )
+        self.device.is_active = True
+        self.event.payload["latitude"] = 0
+        with self.assertRaisesRegex(ValueError, "boundary"):
+            await SqlAlchemyOfflineAttendanceGateway._apply(
+                self.gateway, self.session, self.user, self.device, self.permit, self.event, self.image, review=review,
+            )
+        self.event.payload["latitude"] = 14.6
+        self.event.payload["previous_at"] = (self.now - timedelta(hours=2)).isoformat()
+        self.session.scalar.return_value = None
+        with self.assertRaisesRegex(ValueError, "sequence"):
+            await SqlAlchemyOfflineAttendanceGateway._apply(
+                self.gateway, self.session, self.user, self.device, self.permit, self.event, self.image, review=review,
+            )
 
 
 class OfflineIngestionTests(unittest.IsolatedAsyncioTestCase):
