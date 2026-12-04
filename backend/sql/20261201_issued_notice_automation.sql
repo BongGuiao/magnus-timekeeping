@@ -1,6 +1,6 @@
 -- Manual SQL alternative for existing databases without Alembic tracking.
 -- Back up first and run the entire script in a maintenance window.
--- Creates missing absence-alert storage and upgrades an existing notice workflow.
+-- Creates missing base notice/absence-alert tables and upgrades legacy notices.
 -- Existing notice content, receipt timestamps, attendance and payroll are preserved.
 -- Building the attendance index can temporarily block attendance writes.
 -- Run with:
@@ -21,15 +21,6 @@ BEGIN
             RAISE EXCEPTION 'Use Alembic for this tracked database, not the manual script.';
         END IF;
     END IF;
-    IF to_regclass('attendance.issued_notices') IS NULL THEN
-        RAISE EXCEPTION
-            'attendance.issued_notices is missing; create the base notice workflow before running this script.';
-    END IF;
-    IF to_regclass('attendance.notice_templates') IS NULL
-        OR to_regclass('attendance.tardiness_cases') IS NULL THEN
-        RAISE EXCEPTION
-            'The base notice workflow is incomplete; attendance.notice_templates and attendance.tardiness_cases are required.';
-    END IF;
     IF to_regclass('attendance.attendance_records') IS NULL
         OR to_regclass('hr.employees') IS NULL
         OR to_regclass('identity.users') IS NULL
@@ -38,6 +29,55 @@ BEGIN
             'Required attendance, employee, user, or company table is missing; review the target database first.';
     END IF;
 END $$;
+
+CREATE TABLE IF NOT EXISTS attendance.notice_templates (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    name varchar(200) NOT NULL,
+    module varchar(40) NOT NULL,
+    sanitized_html text NOT NULL,
+    is_active boolean NOT NULL DEFAULT false,
+    created_by uuid NOT NULL REFERENCES identity.users(id),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT ck_notice_templates_module CHECK (module IN ('TARDINESS', 'RETURN_TO_WORK'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_notice_templates_active_module
+    ON attendance.notice_templates (module) WHERE is_active;
+
+CREATE TABLE IF NOT EXISTS attendance.tardiness_cases (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    employee_id uuid NOT NULL REFERENCES hr.employees(id),
+    period_start date NOT NULL,
+    period_end date NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT uq_tardiness_case_employee_period UNIQUE (employee_id, period_start)
+);
+
+CREATE TABLE IF NOT EXISTS attendance.issued_notices (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    case_id uuid NOT NULL REFERENCES attendance.tardiness_cases(id),
+    employee_id uuid NOT NULL REFERENCES hr.employees(id),
+    template_id uuid NOT NULL REFERENCES attendance.notice_templates(id),
+    template_name varchar(200) NOT NULL,
+    field_values jsonb NOT NULL,
+    rendered_html text NOT NULL,
+    issued_by uuid NOT NULL REFERENCES identity.users(id),
+    issued_at timestamptz NOT NULL DEFAULT now(),
+    read_at timestamptz,
+    received_at timestamptz,
+    due_at timestamptz,
+    receipt_method varchar(200),
+    receipt_recorded_by uuid REFERENCES identity.users(id),
+    receipt_recorded_at timestamptz,
+    response_text text,
+    response_submitted_at timestamptz,
+    CONSTRAINT uq_issued_notice_case UNIQUE (case_id),
+    CONSTRAINT ck_notice_receipt_fields CHECK (
+        (received_at IS NULL AND due_at IS NULL AND receipt_method IS NULL)
+        OR
+        (received_at IS NOT NULL AND due_at IS NOT NULL AND receipt_method IS NOT NULL)
+    )
+);
 
 CREATE TABLE IF NOT EXISTS attendance.absence_streak_alerts (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

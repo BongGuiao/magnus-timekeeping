@@ -139,15 +139,18 @@ widens that constraint. Both refuse tracked or unexpected schemas. Back up first
 and reconcile manually created notice tables with the migrations before using
 Alembic; do not blindly stamp it.
 
-If an existing untracked database has the base notice workflow but Official
-notices fails because `issued_notices.absence_alert_id` or `module` is missing,
+If Official notices fails on an existing untracked database because the base
+notice tables or `issued_notices.absence_alert_id` / `module` are missing,
 back up and review the
 [manual notice-schema repair SQL](backend/sql/20261201_issued_notice_automation.sql).
-Run the entire script in a maintenance window. It creates missing absence-alert
-and per-user acknowledgement storage, adds the notice source/module columns and
+Run the entire script in a maintenance window after confirming that the selected
+database is the one used by the API. It creates missing base notice tables,
+absence-alert and per-user acknowledgement storage, adds the notice source/module columns and
 constraints, and preserves existing notice snapshots and receipt timestamps.
 It refuses Alembic-tracked databases, rolls back on errors, and does not stamp
-the migration history, create push tables, or enable automatic notices.
+the migration history, create push tables, seed templates, issue historical
+notices, or enable automatic notices. Existing TARDINESS-only template module
+constraints still use the separate return-to-work template script above.
 Creating the attendance index may temporarily block attendance writes.
 For example:
 

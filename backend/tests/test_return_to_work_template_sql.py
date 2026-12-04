@@ -118,7 +118,7 @@ class IssuedNoticeAutomationSqlTests(unittest.TestCase):
             CREATE TEMP TABLE users (id uuid PRIMARY KEY);
             CREATE TEMP TABLE employees (id uuid PRIMARY KEY);
             CREATE TEMP TABLE companies (id uuid PRIMARY KEY);
-            CREATE TEMP TABLE notice_templates (id uuid PRIMARY KEY);
+            CREATE TEMP TABLE notice_templates (id uuid PRIMARY KEY, module varchar(40), is_active boolean);
             CREATE TEMP TABLE tardiness_cases (id uuid PRIMARY KEY);
             CREATE TEMP TABLE attendance_records (
                 user_id uuid, work_date date, is_absent boolean, record_status text
@@ -183,6 +183,22 @@ class IssuedNoticeAutomationSqlTests(unittest.TestCase):
         self.cursor.execute("ROLLBACK")
         self.cursor.execute("SELECT to_regclass('pg_temp.absence_streak_alerts')")
         self.assertIsNone(self.cursor.fetchone()[0])
+
+    def test_creates_a_missing_base_notice_workflow_with_all_api_columns(self):
+        self.cursor.execute("""
+            DROP TABLE pg_temp.issued_notices;
+            DROP TABLE pg_temp.tardiness_cases;
+            DROP TABLE pg_temp.notice_templates;
+        """)
+        self.cursor.execute(self.script)
+        from app.attendance.infrastructure.notice_models import NoticeModel
+
+        columns = ", ".join(NoticeModel.__table__.columns.keys())
+        self.cursor.execute(f"SELECT {columns} FROM pg_temp.issued_notices")
+        self.assertEqual(self.cursor.fetchall(), [])
+        self.cursor.execute(self.script)
+        self.cursor.execute("SELECT count(*) FROM pg_temp.issued_notices")
+        self.assertEqual(self.cursor.fetchone()[0], 0)
 
     def test_invalid_existing_module_rolls_back_the_whole_upgrade(self):
         self.cursor.execute("ALTER TABLE pg_temp.issued_notices ADD COLUMN module varchar(40)")
