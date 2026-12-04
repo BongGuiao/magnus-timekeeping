@@ -27,6 +27,11 @@ export interface PendingDeviceSnapshot {
   refreshed_at: string
 }
 
+export interface RegisteredMobileDeviceRecord extends DeviceRecord {
+  revoked_at: string | null
+  revocation_reason: string | null
+}
+
 function rethrowApiError(error: unknown, fallback: string): never {
   if (error instanceof AxiosError) {
     const body = error.response?.data as ApiErrorEnvelope | undefined
@@ -58,5 +63,29 @@ export async function updateDeviceRegistration(
     return response.data.data
   } catch (error) {
     return rethrowApiError(error, `Could not set this device to ${registrationStatus}.`)
+  }
+}
+
+export async function fetchRegisteredMobileDevices(): Promise<RegisteredMobileDeviceRecord[]> {
+  try {
+    const response = await apiClient.get<ApiSuccessEnvelope<RegisteredMobileDeviceRecord[]>>('/devices/mobile')
+    return response.data.data
+  } catch (error) {
+    return rethrowApiError(error, 'Could not load registered mobile devices.')
+  }
+}
+
+export async function revokeMobileDevice(deviceId: string, reason: string): Promise<RegisteredMobileDeviceRecord> {
+  try {
+    const response = await apiClient.post<ApiSuccessEnvelope<RegisteredMobileDeviceRecord>>(
+      `/devices/mobile/${deviceId}/revoke`, { reason },
+    )
+    const device = response.data.data
+    if (device.id !== deviceId || device.registration_status !== 'REVOKED' || !device.revoked_at) {
+      throw new Error('The server did not confirm device revocation. Refresh the list before trying again.')
+    }
+    return device
+  } catch (error) {
+    return rethrowApiError(error, 'Could not revoke this mobile device.')
   }
 }

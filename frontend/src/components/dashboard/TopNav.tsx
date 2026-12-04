@@ -20,6 +20,7 @@ import {
   Megaphone,
   MoreVertical,
   Monitor,
+  Smartphone,
   RefreshCw,
   Settings2,
   SlidersHorizontal,
@@ -98,6 +99,7 @@ export type NavView =
   | 'reset-password'
   | 'database-backup'
   | 'kiosk-devices'
+  | 'mobile-devices'
 
 const companySetupTabViews: NavView[] = [
   'companies',
@@ -161,6 +163,7 @@ interface NavLink {
 }
 
 const viewIcons: Partial<Record<NavView, LucideIcon>> = {
+  'mobile-devices': Smartphone,
   'kiosk-devices': Monitor,
   dashboard: LayoutDashboard,
   attendance: ClipboardCheck,
@@ -345,6 +348,7 @@ const navLinks: NavLink[] = [
           { label: 'Company Parameters', view: 'payroll-system-parameters', permission: 'payroll.company_parameters.manage' },
         ],
       },
+      { label: 'Registered Mobile Devices', view: 'mobile-devices', requiredRoleCode: 'SYSTEM_ADMIN' },
       { label: 'Kiosk Devices', view: 'kiosk-devices', requiredRoleCode: 'SYSTEM_ADMIN' },
     ],
   },
@@ -528,7 +532,9 @@ export default function TopNav({ activeView, onNavigate, onSignOut, employeeCsvA
     if (link.adminOnly && !isAdmin) return null
     if (
       link.requiredRoleCode
-      && !roleCodes.some((availableRoleCode) => availableRoleCode.trim().toUpperCase() === link.requiredRoleCode)
+      && !(link.requiredRoleCode === 'SYSTEM_ADMIN'
+        ? isSystemAdmin()
+        : roleCodes.some((availableRoleCode) => availableRoleCode.trim().toUpperCase() === link.requiredRoleCode))
     ) return null
     if (typeof link.permission === 'string' && !hasPermission(link.permission)) return null
     if (Array.isArray(link.permission) && !hasAnyPermission(link.permission)) return null

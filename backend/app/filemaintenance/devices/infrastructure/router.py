@@ -1,4 +1,5 @@
 import logging
+from dataclasses import dataclass, fields
 from typing import Any, Literal
 from uuid import UUID
 
@@ -8,10 +9,11 @@ from kombu.exceptions import OperationalError
 from pydantic import BaseModel, Field, ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from sqlalchemy import select
 
 from app.audit.infrastructure.dependencies import get_audit_es_client
 from app.audit.service import log_entity_action
-from app.auth.infrastructure.dependencies import get_current_user_claims
+from app.auth.infrastructure.dependencies import get_current_user_claims, require_system_admin
 from app.attendance.infrastructure.clock_policy import get_client_ip
 from app.core.audit_logging import stamp_audit_fields
 from app.core.config import settings
@@ -25,6 +27,8 @@ from app.filemaintenance.devices.application.use_case import (
     UpdateDeviceUseCase,
 )
 from app.filemaintenance.devices.domain.entities.device import DeviceEntity
+from app.filemaintenance.devices.infrastructure.db_model import DeviceModel
+from app.filemaintenance.employees.infrastructure.db_model import EmployeeModel
 from app.filemaintenance.devices.infrastructure.dependencies import (
     get_create_device_use_case,
     get_device_use_case,
@@ -81,6 +85,17 @@ class PendingDeviceSnapshotItem(BaseModel):
 class PendingDeviceSnapshot(BaseModel):
     devices: list[PendingDeviceSnapshotItem]
     refreshed_at: str
+
+
+@dataclass
+class RegisteredMobileDeviceItem(DeviceEntity):
+    employee_no: str | None = None
+    employee_first_name: str | None = None
+    employee_last_name: str | None = None
+
+
+class RevokeMobileDeviceSchema(BaseModel):
+    reason: str = Field(min_length=1, max_length=2000)
 
 
 def _require_email(claims: dict[str, Any]) -> None:
@@ -284,6 +299,58 @@ async def get_pending_device_snapshot(claims: dict[str, Any] = Depends(get_curre
             detail="The pending-device dashboard snapshot is invalid. Please try again after the next refresh.",
         ) from error
     return ResponseEnvelope(status="success", data=snapshot)
+
+
+@router.get("/mobile", response_model=ResponseEnvelope[list[RegisteredMobileDeviceItem]])
+async def list_registered_mobile_devices(
+    claims: dict[str, Any] = Depends(require_system_admin),
+    uow: GenUnitOfWork = Depends(get_unit_of_work),
+):
+    async with uow:
+        if uow.session is None:
+            raise RuntimeError("UnitOfWork session is not active.")
+        rows = (await uow.session.execute(
+            select(DeviceModel, EmployeeModel.employee_no, EmployeeModel.first_name, EmployeeModel.last_name)
+            .outerjoin(EmployeeModel, EmployeeModel.id == DeviceModel.employee_id)
+            .where(DeviceModel.platform.in_(("ANDROID", "IOS")))
+            .order_by(DeviceModel.created_at.desc(), DeviceModel.device_uuid)
+        )).all()
+        return ResponseEnvelope(data=[
+            RegisteredMobileDeviceItem(
+                **{field.name: getattr(device, field.name) for field in fields(DeviceEntity)},
+                employee_no=employee_no, employee_first_name=first_name, employee_last_name=last_name,
+            )
+            for device, employee_no, first_name, last_name in rows
+        ])
+
+
+@router.post("/mobile/{device_id}/revoke", response_model=ResponseEnvelope[DeviceEntity])
+async def revoke_mobile_device(
+    device_id: UUID, payload: RevokeMobileDeviceSchema,
+    claims: dict[str, Any] = Depends(require_system_admin),
+    get_use_case: GetDeviceUseCase = Depends(get_device_use_case),
+    update_use_case: UpdateDeviceUseCase = Depends(get_update_device_use_case),
+    es_client: AsyncElasticsearch | None = Depends(get_audit_es_client),
+):
+    actor_id = _get_user_id(claims)
+    if not payload.reason.strip():
+        raise HTTPException(422, "A revocation reason is required.")
+    device = await get_use_case.execute(device_id)
+    if device is None or device.platform not in ("ANDROID", "IOS"):
+        raise HTTPException(404, "Mobile device not found.")
+    result = await update_use_case.execute(device_id, {
+        "registration_status": "REVOKED",
+        "revocation_reason": payload.reason.strip(),
+        "updated_by": actor_id,
+    }, actor_id)
+    try:
+        refresh_pending_device_snapshot.delay()
+    except OperationalError:
+        logger.exception("Mobile device revoked, but the dashboard snapshot refresh could not be queued.")
+    await log_entity_action(
+        es_client, user_id=actor_id, action="UPDATE", resource="device", resource_id=device_id, after=result,
+    )
+    return ResponseEnvelope(data=result)
 
 
 @router.get(

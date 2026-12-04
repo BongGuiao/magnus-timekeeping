@@ -234,6 +234,12 @@ Complete the following in a test or controlled environment before the first live
 
 Kiosk use requires an active employee and account, an effective assignment to the kiosk’s company and location, and successful face verification. Handle biometric data and kiosk access according to organizational policy.
 
+### 6.1 Registered mobile devices
+
+System Admins can open **Settings > Registered Mobile Devices** to view Android and iOS registrations, including pending, approved, rejected and revoked devices. Search by employee code, employee name or device, or filter by registration status. The list includes device identifiers, app/OS versions and registration/last-seen times in Philippine time. Select **Refresh** for current server data.
+
+To block a device, enter its revocation reason, select **Revoke device** and confirm the employee and device. The system records the reason, revocation time and acting administrator, and blocks subsequent attendance requests from that device. Existing attendance history is not deleted and the mobile app is not uninstalled. This page does not approve or re-enable devices; pending-registration reviews remain on the dashboard. Access to this list and its revocation action requires a currently active System Admin role on the server.
+
 ## 7. Employees, accounts and assignments
 
 1. Open People > Employees and add the employee’s identity and contact details. The normal creation flow creates an initial employee account; a personal email is required. Review Enabled for use and record status.
