@@ -50,6 +50,8 @@ Prepared 26 November 2026 | Based on the application source in this workspace
 
 Use the web address supplied by your organization. Sign in with your account credentials. Change your password when prompted, and sign out using the account menu when finished. Contact your administrator for account or password issues.
 
+On the login page, use the eye icon beside the password to show or hide what you typed. The password is hidden when the page first opens.
+
 The top navigation contains Dashboard, Timekeeping, Reports, People, Settings and Payroll. Individual actions appear only when your account has access. A View as selector may appear when multiple dashboard roles are available; it changes the dashboard view, not the permissions granted by the server.
 
 For company-scoped setup and payroll, select the intended company in the top navigation. In payroll management, also select the payroll group. Confirm these selections before saving or calculating. Open modules appear as workspace tabs; Dashboard stays available.
