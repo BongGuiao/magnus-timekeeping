@@ -117,6 +117,55 @@ class FakeUow:
         return False
 
 
+class OfflineReviewListTests(unittest.IsolatedAsyncioTestCase):
+    async def test_review_includes_employee_code_without_dropping_unlinked_events(self):
+        from app.attendance.infrastructure.offline_router import list_offline_events
+
+        actor_id, user_id = uuid4(), uuid4()
+        now = datetime.now(timezone.utc)
+        event = OfflinePunchEventModel(
+            id=uuid4(), user_id=user_id, status="NEEDS_REVIEW", reason="Conflict",
+            captured_at=now, received_at=now, payload={"action": "clock_out"},
+        )
+        unlinked = OfflinePunchEventModel(
+            id=uuid4(), user_id=uuid4(), status="NEEDS_REVIEW", reason="Conflict",
+            captured_at=now, received_at=now, payload={"action": "clock_in"},
+        )
+        session = FakeSession()
+        session.execute = AsyncMock(return_value=SimpleNamespace(all=lambda: [
+            (event, "EMP-001"), (unlinked, None),
+        ]))
+        result = await list_offline_events(
+            review=True, limit=50, offset=0,
+            claims={"sub": str(actor_id), "role": "admin"}, uow=FakeUow(session),
+        )
+        self.assertEqual([item["employee_code"] for item in result.data], ["EMP-001", None])
+        self.assertEqual(result.data[0]["user_id"], str(user_id))
+        statement = str(session.execute.await_args.args[0])
+        self.assertIn("LEFT OUTER JOIN identity.users", statement)
+        self.assertIn("LEFT OUTER JOIN hr.employees", statement)
+        self.assertIn("hr.employees.employee_no", statement)
+
+    async def test_employee_event_list_keeps_its_existing_response(self):
+        from app.attendance.infrastructure.offline_router import list_offline_events
+
+        user_id = uuid4()
+        now = datetime.now(timezone.utc)
+        event = OfflinePunchEventModel(
+            id=uuid4(), user_id=user_id, status="ACCEPTED",
+            captured_at=now, received_at=now, payload={"action": "clock_in"},
+        )
+        session = FakeSession()
+        session.scalars = AsyncMock(return_value=SimpleNamespace(all=lambda: [event]))
+        result = await list_offline_events(
+            review=False, limit=50, offset=0,
+            claims={"sub": str(user_id), "employee_id": str(uuid4())}, uow=FakeUow(session),
+        )
+        self.assertNotIn("employee_code", result.data[0])
+        self.assertEqual(result.data[0]["user_id"], str(user_id))
+        self.assertIn("offline_punch_events.user_id", str(session.scalars.await_args.args[0]))
+
+
 class OfflineIngestionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.user_id, self.device_id, self.permit_id = uuid4(), uuid4(), uuid4()

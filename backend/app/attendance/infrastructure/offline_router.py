@@ -12,6 +12,7 @@ from app.attendance.application.offline import PrepareOfflineAttendanceUseCase, 
 from app.attendance.domain.offline import OFFLINE_ACTIONS
 from app.attendance.infrastructure.offline_gateway import SqlAlchemyOfflineAttendanceGateway, event_result, photo_cipher
 from app.attendance.infrastructure.offline_models import OfflinePunchEventModel
+from app.auth.infrastructure.db_model import UserModel
 from app.auth.infrastructure.dependencies import get_current_user_claims
 from app.audit.infrastructure.dependencies import get_audit_es_client
 from app.attendance.infrastructure.overtime_adapters import CeleryRecentAttendanceRefresher, ElasticsearchAuditTrail
@@ -19,6 +20,7 @@ from app.core import face_recognition_service
 from app.core.generics.mapper import ResponseEnvelope
 from app.core.generics.uow import GenUnitOfWork, get_unit_of_work
 from app.filemaintenance.devices.application.device_proof import consume_device_challenge
+from app.filemaintenance.employees.infrastructure.db_model import EmployeeModel
 
 router = APIRouter(prefix="/offline")
 
@@ -121,20 +123,33 @@ async def list_offline_events(
     async with uow:
         if uow.session is None:
             raise RuntimeError("Offline review requires an active transaction.")
-        statement = select(OfflinePunchEventModel)
         if review:
-            statement = statement.where(OfflinePunchEventModel.status == "NEEDS_REVIEW",
-                                        OfflinePunchEventModel.reviewed_at.is_(None))
+            review_statement = (
+                select(OfflinePunchEventModel, EmployeeModel.employee_no)
+                .outerjoin(UserModel, UserModel.id == OfflinePunchEventModel.user_id)
+                .outerjoin(EmployeeModel, EmployeeModel.id == UserModel.employee_id)
+                .where(OfflinePunchEventModel.status == "NEEDS_REVIEW",
+                       OfflinePunchEventModel.reviewed_at.is_(None))
+                .order_by(OfflinePunchEventModel.received_at.desc())
+                .limit(min(max(limit, 1), 100)).offset(max(offset, 0))
+            )
+            events = (await uow.session.execute(review_statement)).all()
         else:
-            statement = statement.where(OfflinePunchEventModel.user_id == actor)
-        events = (await uow.session.scalars(statement.order_by(OfflinePunchEventModel.received_at.desc())
-                                         .limit(min(max(limit, 1), 100)).offset(max(offset, 0)))).all()
+            own_statement = (
+                select(OfflinePunchEventModel)
+                .where(OfflinePunchEventModel.user_id == actor)
+                .order_by(OfflinePunchEventModel.received_at.desc())
+                .limit(min(max(limit, 1), 100)).offset(max(offset, 0))
+            )
+            own_events = (await uow.session.scalars(own_statement)).all()
+            events = [(event, None) for event in own_events]
         return ResponseEnvelope(data=[{
             **event_result(event), "user_id": str(event.user_id), "action": event.payload["action"],
+            **({"employee_code": employee_code} if review else {}),
             "payload": {key: event.payload.get(key) for key in (
                 "device_uuid", "latitude", "longitude", "accuracy", "gps_at", "clock_trusted",
             )}, "review_notes": event.review_notes,
-        } for event in events])
+        } for event, employee_code in events])
 
 
 class ReviewSchema(BaseModel):

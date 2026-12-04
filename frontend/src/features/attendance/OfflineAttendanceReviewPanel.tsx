@@ -68,6 +68,7 @@ export default function OfflineAttendanceReviewPanel() {
       {events.map((event) => (
         <article key={event.event_id} className="mt-4 rounded-xl border border-slate-200 p-4">
           <h3 className="font-bold text-slate-800">{event.action.replaceAll('_', ' ')}</h3>
+          <p className="mt-1 text-sm font-semibold text-slate-700">Employee code: {event.employee_code ?? 'Unavailable'}</p>
           <p className="mt-1 break-all text-xs text-slate-500">Employee user ID: {event.user_id} | Device: {event.payload.device_uuid}</p>
           <p className="mt-1 text-sm text-slate-600">Captured: {new Date(event.captured_at).toLocaleString()} | Received: {new Date(event.received_at).toLocaleString()}</p>
           <p className="mt-1 text-sm text-slate-600">GPS: {event.payload.latitude}, {event.payload.longitude} | Accuracy: {event.payload.accuracy} m</p>

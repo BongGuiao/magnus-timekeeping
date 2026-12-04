@@ -5,6 +5,7 @@ import type { ApiSuccessEnvelope } from '../types/auth'
 export interface OfflineReviewEvent {
   event_id: string
   user_id: string
+  employee_code: string | null
   action: string
   captured_at: string
   received_at: string

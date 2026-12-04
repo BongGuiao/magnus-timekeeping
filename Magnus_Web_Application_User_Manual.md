@@ -174,6 +174,8 @@ The selected reviewer is saved at submission. Later org-chart changes do not aut
 
 1. Sign in with the assigned approver account. On Dashboard, open the relevant team review: Leave, Overtime, Official business, Attendance corrections or Invalid attendance, as available.
 
+For offline attendance review, an administrator can load pending events and identify the employee by code and user ID. A missing employee link is shown as **Unavailable**; marking an event reviewed does not apply the punch.
+
 2. Review the employee, date, request, reason and supporting information. For overtime and rest-day work, open Overtime; the panel identifies Rest-day work and allows an approved amount up to the requested amount or rejection.
 
 3. Select the appropriate approval or rejection action and save. A rejection reason is required for leave, overtime, rest-day work and official business. Attendance corrections require review notes; emergency schedule and schedule-upload rejections also require remarks. Employees can see the reviewer's reason in their application history on the web and, for their mobile filing workflows, in the mobile app. Existing rejected applications may have no recorded reason.
