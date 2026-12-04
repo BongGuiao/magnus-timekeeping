@@ -25,6 +25,7 @@ import {
 import { fetchPendingDeviceSnapshot, type DeviceRecord, updateDeviceRegistration } from '../lib/deviceApi'
 import { fetchAnnouncements, fetchUpcomingHolidays } from '../lib/dashboardContentApi'
 import { getManilaDate } from '../lib/employeeRelatedApi'
+import { formatPunchTime, punchedEmployeesCsv } from '../lib/punchedEmployeesCsv'
 import {
   decideSupervisorPendingLeave,
   fetchLeaveDashboardSnapshot,
@@ -82,14 +83,6 @@ type EmployeeDashboardPanel = 'attendance' | 'absences' | 'hours' | 'leave' | 'b
 function formatWeeklyHours(hours: number): string {
   const totalMinutes = Math.round(hours * 60)
   return `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`
-}
-
-function formatPunchTime(timestamp: string | null): string {
-  return timestamp
-    ? new Date(timestamp).toLocaleTimeString('en-PH', {
-      timeZone: 'Asia/Manila', hour: '2-digit', minute: '2-digit',
-    })
-    : '—'
 }
 
 function shiftDate(workDate: string, days: number): string {
@@ -243,6 +236,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
   const [punchedEmployees, setPunchedEmployees] = useState<AdminPunchedEmployee[]>([])
   const [isLoadingPunchedEmployees, setIsLoadingPunchedEmployees] = useState(false)
   const [punchedEmployeesError, setPunchedEmployeesError] = useState<string | null>(null)
+  const [punchedEmployeesCsvError, setPunchedEmployeesCsvError] = useState<string | null>(null)
   const [punchedEmployeesRefreshedAt, setPunchedEmployeesRefreshedAt] = useState<string | null>(null)
   const [recentAttendance, setRecentAttendance] = useState<AttendanceLogEntry[]>([])
   const [weeklyHoursWorked, setWeeklyHoursWorked] = useState<number | null>(null)
@@ -738,6 +732,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     setPunchedEmployeesDate(getManilaDate())
     setIsLoadingPunchedEmployees(true)
     setPunchedEmployeesError(null)
+    setPunchedEmployeesCsvError(null)
     setPunchedEmployees([])
     setPunchedEmployeesRefreshedAt(null)
     setIsPunchedEmployeesOpen(true)
@@ -747,8 +742,30 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     setPunchedEmployeesDate(workDate)
     setIsLoadingPunchedEmployees(true)
     setPunchedEmployeesError(null)
+    setPunchedEmployeesCsvError(null)
     setPunchedEmployees([])
     setPunchedEmployeesRefreshedAt(null)
+  }
+
+  function downloadPunchedEmployees() {
+    if (isLoadingPunchedEmployees || punchedEmployeesError || punchedEmployees.length === 0) return
+    setPunchedEmployeesCsvError(null)
+    try {
+      const contents = punchedEmployeesCsv(punchedEmployees)
+      const url = URL.createObjectURL(new Blob([contents], { type: 'text/csv;charset=utf-8' }))
+      try {
+        const link = document.createElement('a')
+        link.href = url
+        link.download = `employees-punched-${punchedEmployeesDate}.csv`
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+      } finally {
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      }
+    } catch (error) {
+      setPunchedEmployeesCsvError(error instanceof Error ? error.message : 'Could not download punched employees CSV.')
+    }
   }
 
   useEffect(() => {
@@ -1315,6 +1332,9 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
                 <p className="mt-1 text-sm text-slate-500">
                   Active employees with a valid raw clock-in or clock-out on {formatManilaDate(punchedEmployeesDate)}.
                 </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  CSV includes all employees for this date, regardless of search or page. Store it securely.
+                </p>
                 {punchedEmployeesRefreshedAt && (
                   <p className="mt-1 text-xs text-slate-400">
                     Records loaded {new Date(punchedEmployeesRefreshedAt).toLocaleString()}
@@ -1328,6 +1348,9 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
                 >
                   {punchedEmployeesError}
                 </p>
+              )}
+              {punchedEmployeesCsvError && (
+                <p role="alert" className="text-sm text-rose-700">{punchedEmployeesCsvError}</p>
               )}
               <button
                 type="button"
@@ -1352,7 +1375,15 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
                 }
                 pageSize={10}
                 toolbar={
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={downloadPunchedEmployees}
+                      disabled={isLoadingPunchedEmployees || Boolean(punchedEmployeesError) || punchedEmployees.length === 0}
+                      className="inline-flex h-9 items-center whitespace-nowrap rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      Download CSV
+                    </button>
                     <button
                       type="button"
                       onClick={() => changePunchedEmployeesDate(shiftDate(punchedEmployeesDate, -1))}

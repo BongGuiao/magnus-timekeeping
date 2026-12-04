@@ -132,6 +132,8 @@ Corrections are subject to schedule, attendance and cutoff eligibility. Existing
 
 In the HR Admin dashboard view, **Regularization candidates** appears in the review queue only when there are eligible active non-regular assignments. Select it to see employees, companies, org units, hire dates, six-month dates and days remaining or overdue. All non-regular employment types are included; the list is for HR review and does not change employment status.
 
+In the HR Admin dashboard, open **Employees punched today**, choose the date, and select **Download CSV**. The download includes all loaded employees for that date, regardless of table search or page. Protect the exported attendance and location information.
+
 Select a column heading to sort the candidate list; select it again to reverse the order.
 
 An assignment appears starting 15 calendar days before its six-month date and remains until its employment type is changed to `REGULAR` or it is no longer active and current. Use **Refresh** after updating an assignment. The six-month date uses calendar months, with month-end dates adjusted to the last day of the target month.
