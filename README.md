@@ -126,10 +126,10 @@ unsupported HTML. Review the sanitized preview before activation; uploaded
 formatting may differ from the original. The backend image must be rebuilt to
 install the sanitizer listed in `requirements.txt`.
 
-Formal notice issuance, tardiness screening, and the formal mobile notice inbox
-are not yet implemented. Have HR or legal review return-to-work wording before
-use. The notice workflow migrations remain unfinished and should
-not yet be applied as a deployment. For an existing untracked database, if
+Formal notice issuance and the mobile notice inbox require matching backend,
+mobile and database versions. Have HR or legal review return-to-work wording
+before use. Review the migration chain and reconcile any manually created tables
+before upgrading an existing deployment. For an existing untracked database, if
 `attendance.notice_templates` is missing, the reviewable
 [manual notice-template setup SQL](backend/sql/manual_create_notice_templates.sql)
 creates only that table and its index. If the table already exists with the
@@ -138,6 +138,22 @@ original TARDINESS-only constraint, the
 widens that constraint. Both refuse tracked or unexpected schemas. Back up first
 and reconcile manually created notice tables with the migrations before using
 Alembic; do not blindly stamp it.
+
+If an existing untracked database has the base notice workflow but Official
+notices fails because `issued_notices.absence_alert_id` or `module` is missing,
+back up and review the
+[manual notice-schema repair SQL](backend/sql/20261201_issued_notice_automation.sql).
+Run the entire script in a maintenance window. It creates missing absence-alert
+and per-user acknowledgement storage, adds the notice source/module columns and
+constraints, and preserves existing notice snapshots and receipt timestamps.
+It refuses Alembic-tracked databases, rolls back on errors, and does not stamp
+the migration history, create push tables, or enable automatic notices.
+Creating the attendance index may temporarily block attendance writes.
+For example:
+
+```sh
+psql -v ON_ERROR_STOP=1 -h <host> -U <user> -d <database> -f backend/sql/20261201_issued_notice_automation.sql
+```
 
 ### Leave computation matrix
 
@@ -189,8 +205,8 @@ not guaranteed. Expo receipt errors and retries appear in the worker logs.
 The feature is off by default. Before enabling it, back up and review the
 database, deploy the matching backend, worker, web frontend and mobile builds,
 and apply the schema in a maintenance window. For Alembic-tracked databases,
-review the migration chain through `e4f6a8b0c2d4`, including the unfinished
-notice workflow migrations above, and reconcile any manually created tables
+review the migration chain through `e4f6a8b0c2d4`, including the
+notice workflow dependencies above, and reconcile any manually created tables
 before upgrading. For an untracked database, the reviewable
 [manual absence-alert SQL](backend/sql/manual_absence_streak_alerts.sql), followed
 by [manual push SQL](backend/sql/manual_absence_push_notifications.sql), creates

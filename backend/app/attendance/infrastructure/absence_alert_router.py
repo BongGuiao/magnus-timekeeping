@@ -1,8 +1,9 @@
 from datetime import date, datetime
+from typing import Annotated
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.dialects.postgresql import insert
@@ -39,7 +40,7 @@ def _actor_id(claims: dict) -> UUID:
         raise HTTPException(status_code=401, detail="Invalid user identity.") from error
 
 
-async def _visible_alerts(session: AsyncSession, user_id: UUID, today: date):
+async def _visible_alerts(session: AsyncSession, user_id: UUID, today: date, *, own_only: bool = False):
     user = await session.scalar(select(UserModel).where(
         UserModel.id == user_id,
         UserModel.is_active.is_(True),
@@ -54,6 +55,9 @@ async def _visible_alerts(session: AsyncSession, user_id: UUID, today: date):
             EmployeeModel.is_active.is_(True),
             EmployeeModel.record_status == "ACTIVE",
         ))
+    own = AbsenceStreakAlertModel.employee_id == actor_employee_id if actor_employee_id is not None else False
+    if own_only:
+        return own
     assignment = EmploymentAssignmentModel
     role_access = exists(select(UserRoleModel.id).join(
         RoleModel, RoleModel.id == UserRoleModel.role_id,
@@ -80,7 +84,6 @@ async def _visible_alerts(session: AsyncSession, user_id: UUID, today: date):
         *active_assignment_conditions(today),
         or_(assignment.supervisor_employee_id == actor_employee_id, OrgUnit.manager_employee_id == actor_employee_id),
     )) if actor_employee_id is not None else False
-    own = AbsenceStreakAlertModel.employee_id == actor_employee_id if actor_employee_id is not None else False
     return or_(own, role_access, manager_access)
 
 
@@ -89,6 +92,7 @@ async def list_absence_alerts(
     response: Response,
     claims: dict = Depends(get_current_user_claims),
     uow: GenUnitOfWork = Depends(get_unit_of_work),
+    attendance_client: Annotated[str | None, Header(alias="X-Attendance-Client")] = None,
 ):
     response.headers["Cache-Control"] = "no-store"
     if not settings.ABSENCE_STREAK_ALERTS_ENABLED:
@@ -97,7 +101,10 @@ async def list_absence_alerts(
     async with uow as active:
         if active.session is None:
             raise RuntimeError("UnitOfWork session is not active.")
-        visibility = await _visible_alerts(active.session, user_id, datetime.now(MANILA).date())
+        visibility = await _visible_alerts(
+            active.session, user_id, datetime.now(MANILA).date(),
+            own_only=(attendance_client or "").strip().lower() == "native",
+        )
         rows = (await active.session.execute(
             select(AbsenceStreakAlertModel, EmployeeModel)
             .join(EmployeeModel, EmployeeModel.id == AbsenceStreakAlertModel.employee_id)
@@ -128,6 +135,7 @@ async def dismiss_absence_alert(
     response: Response,
     claims: dict = Depends(get_current_user_claims),
     uow: GenUnitOfWork = Depends(get_unit_of_work),
+    attendance_client: Annotated[str | None, Header(alias="X-Attendance-Client")] = None,
 ):
     response.headers["Cache-Control"] = "no-store"
     if not settings.ABSENCE_STREAK_ALERTS_ENABLED:
@@ -136,7 +144,10 @@ async def dismiss_absence_alert(
     async with uow as active:
         if active.session is None:
             raise RuntimeError("UnitOfWork session is not active.")
-        visibility = await _visible_alerts(active.session, user_id, datetime.now(MANILA).date())
+        visibility = await _visible_alerts(
+            active.session, user_id, datetime.now(MANILA).date(),
+            own_only=(attendance_client or "").strip().lower() == "native",
+        )
         found = await active.session.scalar(select(AbsenceStreakAlertModel.id).where(
             AbsenceStreakAlertModel.id == alert_id, visibility,
         ))

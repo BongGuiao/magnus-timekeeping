@@ -48,7 +48,7 @@ async def _process(session, client: aiohttp.ClientSession, delivery, device, now
         if user is None or device.user_id != delivery.user_id or device.session_expires_at <= now:
             delivery.state = "CANCELLED"
             return
-        visibility = await _visible_alerts(session, delivery.user_id, now.astimezone(MANILA).date())
+        visibility = await _visible_alerts(session, delivery.user_id, now.astimezone(MANILA).date(), own_only=True)
         alert = await session.scalar(select(AbsenceStreakAlertModel.id).where(
             AbsenceStreakAlertModel.id == delivery.alert_id,
             AbsenceStreakAlertModel.resolved_at.is_(None),

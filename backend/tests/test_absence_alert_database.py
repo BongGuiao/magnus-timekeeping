@@ -166,6 +166,52 @@ class AbsenceAlertDatabaseTests(unittest.IsolatedAsyncioTestCase):
             ),
         ])
 
+    async def test_native_alerts_and_dismissal_are_own_only_for_privileged_accounts(self):
+        names = ("employee", "manager", "supervisor", "hr", "global_hr")
+        alerts = {
+            name: AbsenceStreakAlertModel(
+                employee_id=self.employees[name].id, company_id=self.company.id,
+                first_absence_date=self.today - timedelta(days=2),
+                second_absence_date=self.today - timedelta(days=1), third_absence_date=self.today,
+            )
+            for name in names
+        }
+        self.session.add_all(alerts.values())
+        await self.session.flush()
+        uow = SessionUnitOfWork(self.session)
+        with patch.object(settings, "ABSENCE_STREAK_ALERTS_ENABLED", True):
+            for name in names[1:]:
+                claims = {"sub": str(self.users[name].id)}
+                web = await list_absence_alerts(Response(), claims, uow)
+                self.assertIn(alerts["employee"].id, [item.id for item in web.data], name)
+                native = await list_absence_alerts(Response(), claims, uow, attendance_client=" Native ")
+                self.assertEqual([item.id for item in native.data], [alerts[name].id], name)
+                with self.assertRaises(HTTPException) as denied:
+                    await dismiss_absence_alert(
+                        alerts["employee"].id, Response(), claims, uow, attendance_client="native",
+                    )
+                self.assertEqual(denied.exception.status_code, 404)
+                await dismiss_absence_alert(alerts[name].id, Response(), claims, uow, attendance_client="native")
+                native = await list_absence_alerts(Response(), claims, uow, attendance_client="native")
+                self.assertEqual(native.data, [], name)
+                web = await list_absence_alerts(Response(), claims, uow)
+                self.assertIn(alerts["employee"].id, [item.id for item in web.data], name)
+
+    async def test_native_scope_does_not_fall_back_to_hr_when_employee_link_is_missing(self):
+        self.users["hr"].employee_id = None
+        self.session.add(AbsenceStreakAlertModel(
+            employee_id=self.employees["employee"].id, company_id=self.company.id,
+            first_absence_date=self.today - timedelta(days=2),
+            second_absence_date=self.today - timedelta(days=1), third_absence_date=self.today,
+        ))
+        await self.session.flush()
+        with patch.object(settings, "ABSENCE_STREAK_ALERTS_ENABLED", True):
+            result = await list_absence_alerts(
+                Response(), {"sub": str(self.users["hr"].id)}, SessionUnitOfWork(self.session),
+                attendance_client="native",
+            )
+        self.assertEqual(result.data, [])
+
     async def test_real_schedule_and_attendance_records_are_screened(self):
         await self.add_schedule()
         dates = [self.today - timedelta(days=offset) for offset in (2, 1, 0)]
@@ -234,9 +280,47 @@ class AbsenceAlertDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 second = await absence_alert_tasks.refresh_absence_alerts_at(self.now)
             self.assertEqual((first["created"], second["created"]), (1, 0))
             recipients = set((await self.session.scalars(select(AbsencePushDeliveryModel.user_id))).all())
-            self.assertEqual(recipients, {
-                self.users[name].id for name in ("employee", "manager", "supervisor", "hr", "global_hr")
-            })
+            self.assertEqual(recipients, {self.users["employee"].id})
+
+    async def test_privileged_push_registration_is_personal_and_old_foreign_deliveries_are_cancelled(self):
+        foreign_alert = AbsenceStreakAlertModel(
+            employee_id=self.employees["employee"].id, company_id=self.company.id,
+            first_absence_date=self.today - timedelta(days=2),
+            second_absence_date=self.today - timedelta(days=1), third_absence_date=self.today,
+        )
+        self.session.add(foreign_alert)
+        with (
+            patch.object(settings, "ABSENCE_STREAK_ALERTS_ENABLED", True),
+            patch.object(settings, "ABSENCE_STREAK_PUSH_ENABLED", True),
+        ):
+            for name in ("manager", "supervisor", "hr", "global_hr"):
+                own_alert = AbsenceStreakAlertModel(
+                    employee_id=self.employees[name].id, company_id=self.company.id,
+                    first_absence_date=self.today - timedelta(days=2),
+                    second_absence_date=self.today - timedelta(days=1), third_absence_date=self.today,
+                )
+                self.session.add(own_alert)
+                await self.session.flush()
+                token, _ = await self.register_device(name)
+                queued = (await self.session.scalars(select(AbsencePushDeliveryModel.alert_id).where(
+                    AbsencePushDeliveryModel.user_id == self.users[name].id,
+                ))).all()
+                self.assertEqual(queued, [own_alert.id], name)
+                device = await self.session.scalar(select(MobilePushDeviceModel).where(
+                    MobilePushDeviceModel.token == token,
+                ))
+                legacy_delivery = AbsencePushDeliveryModel(
+                    user_id=self.users[name].id, device_id=device.id, alert_id=foreign_alert.id,
+                )
+                self.session.add(legacy_delivery)
+                await self.session.flush()
+                post = AsyncMock()
+                with patch.object(absence_push_tasks, "_post", post):
+                    await absence_push_tasks._process(
+                        self.session, None, legacy_delivery, device, datetime.now(timezone.utc),
+                    )
+                self.assertEqual(legacy_delivery.state, "CANCELLED", name)
+                post.assert_not_awaited()
 
     async def test_push_registration_and_delivery_rechecks_authorization(self):
         alert = AbsenceStreakAlertModel(
@@ -250,10 +334,10 @@ class AbsenceAlertDatabaseTests(unittest.IsolatedAsyncioTestCase):
             patch.object(settings, "ABSENCE_STREAK_ALERTS_ENABLED", True),
             patch.object(settings, "ABSENCE_STREAK_PUSH_ENABLED", True),
         ):
-            token, claims = await self.register_device("supervisor")
-            await self.register_device("supervisor")
+            token, claims = await self.register_device("employee")
+            await self.register_device("employee")
             delivery = await self.session.scalar(select(AbsencePushDeliveryModel).where(
-                AbsencePushDeliveryModel.user_id == self.users["supervisor"].id,
+                AbsencePushDeliveryModel.user_id == self.users["employee"].id,
             ))
             device = await self.session.scalar(select(MobilePushDeviceModel).where(MobilePushDeviceModel.token == token))
             self.assertEqual(len((await self.session.scalars(select(AbsencePushDeliveryModel))).all()), 1)
@@ -262,7 +346,7 @@ class AbsenceAlertDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 await absence_push_tasks._process(self.session, None, delivery, device, datetime.now(timezone.utc))
             self.assertEqual(delivery.state, "RECEIPT")
             payload = post.await_args.args[2]
-            self.assertNotIn("employee", str(payload).lower())
+            self.assertNotIn("employee", f"{payload['title']} {payload['body']}".lower())
             self.assertNotIn(str(alert.id), str(payload))
             with patch.object(absence_push_tasks, "_post", AsyncMock(return_value={
                 "data": {"test-receipt": {"status": "error", "details": {"error": "DeviceNotRegistered"}}},
@@ -270,14 +354,11 @@ class AbsenceAlertDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 await absence_push_tasks._process(self.session, None, delivery, device, datetime.now(timezone.utc))
             self.assertEqual(delivery.state, "FAILED")
             self.assertLessEqual(device.session_expires_at, datetime.now(timezone.utc))
-            await self.register_device("supervisor")
+            await self.register_device("employee")
             await self.session.refresh(device)
             self.assertGreater(device.session_expires_at, datetime.now(timezone.utc))
             delivery.state = "PENDING"
-            assignment = await self.session.scalar(select(EmploymentAssignmentModel).where(
-                EmploymentAssignmentModel.employee_id == self.employees["employee"].id,
-            ))
-            assignment.supervisor_employee_id = None
+            self.users["employee"].employee_id = None
             await self.session.flush()
             post = AsyncMock()
             with patch.object(absence_push_tasks, "_post", post):

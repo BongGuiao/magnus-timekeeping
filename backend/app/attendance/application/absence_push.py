@@ -14,7 +14,7 @@ from app.auth.infrastructure.db_model import UserModel
 async def enqueue_for_device(
     session: AsyncSession, user_id: UUID, device_id: UUID, today: date, alert_id: UUID | None = None,
 ) -> None:
-    visibility = await _visible_alerts(session, user_id, today)
+    visibility = await _visible_alerts(session, user_id, today, own_only=True)
     query = select(AbsenceStreakAlertModel.id).where(
         AbsenceStreakAlertModel.resolved_at.is_(None),
         visibility,

@@ -48,7 +48,7 @@ async def register_push_device(
     async with uow as active:
         if active.session is None:
             raise RuntimeError("UnitOfWork session is not active.")
-        await _visible_alerts(active.session, user_id, now.astimezone(MANILA).date())
+        await _visible_alerts(active.session, user_id, now.astimezone(MANILA).date(), own_only=True)
         statement = insert(MobilePushDeviceModel).values(
             user_id=user_id, token=device.token, session_expires_at=expires_at, updated_at=now,
         )
