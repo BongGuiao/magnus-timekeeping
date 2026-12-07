@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type FormEvent } from 'react'
-import { ClipboardList, X } from 'lucide-react'
+import { ClipboardList, Download, X } from 'lucide-react'
 import TopNav from '../components/dashboard/TopNav'
 import type { NavView } from '../components/dashboard/TopNav'
 import { useLogout } from '../hooks/useLogout'
@@ -15,6 +15,7 @@ import {
   fetchAttendanceMergeAudit,
 } from '../lib/attendanceMergeApi'
 import type { AttendanceMergeAudit } from '../lib/attendanceMergeApi'
+import { attendanceDetailCsv, attendanceDetailFilename } from '../lib/attendanceDetailCsv'
 import {
   getAvailableRoleCodes,
   getSelectedDashboardRole,
@@ -287,6 +288,27 @@ function AttendanceDetailReport({ employeeName, onNavigate, onLoggedOut }: Props
     }
   }
 
+  function downloadCsv() {
+    if (isLoading || records.length === 0) return
+    setError(null)
+    try {
+      const contents = attendanceDetailCsv(records)
+      const url = URL.createObjectURL(new Blob([contents], { type: 'text/csv;charset=utf-8' }))
+      try {
+        const link = document.createElement('a')
+        link.href = url
+        link.download = attendanceDetailFilename(query.from_date, query.to_date)
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+      } finally {
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not download attendance detail CSV.')
+    }
+  }
+
   return (
     <div className="min-h-screen bg-slate-50">
       <TopNav
@@ -428,13 +450,24 @@ function AttendanceDetailReport({ employeeName, onNavigate, onLoggedOut }: Props
               className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2"
             />
           </label>
-          <button
-            type="submit"
-            disabled={isLoading || (isEmployeeView && !employeeCode)}
-            className="self-end rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {isLoading ? 'Loading…' : 'Run report'}
-          </button>
+          <div className="flex self-end gap-2">
+            <button
+              type="submit"
+              disabled={isLoading || (isEmployeeView && !employeeCode)}
+              className="rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {isLoading ? 'Loading…' : 'Run report'}
+            </button>
+            <button
+              type="button"
+              onClick={downloadCsv}
+              disabled={isLoading || records.length === 0}
+              className="inline-flex items-center gap-2 rounded-lg border border-blue-700 bg-white px-4 py-2.5 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Download className="h-4 w-4" aria-hidden="true" />
+              Download CSV
+            </button>
+          </div>
         </form>
 
         {isEmployeeView && !employeeCode && (

@@ -1348,13 +1348,17 @@ class ClockAttendanceUseCase(BaseUseCase[ClockAttendanceOutputDTO]):
                 raise ValueError("No active employee profile is linked to this account.")
 
             enrollment_repo = uow.get_repo(FaceEnrollmentEntity, FaceEnrollmentModel)
-            # Load every employee's enrolled samples so a face closer to someone else is rejected (1:N check).
             enrollments = await enrollment_repo.find_all(
                 FaceEnrollmentModel.status == EnrollmentStatus.ENROLLED,
+                FaceEnrollmentModel.employee_id == employee.id,
                 limit=MAX_FACE_MATCH_CANDIDATES,
             )
-            known_encodings = [(e.employee_id, e.face_encoding) for e in enrollments if e.face_encoding]
-            if not any(employee_id == employee.id for employee_id, _ in known_encodings):
+            known_encodings = [
+                (item.employee_id, item.face_encoding)
+                for item in enrollments
+                if item.employee_id == employee.id and item.face_encoding
+            ]
+            if not known_encodings:
                 raise ValueError("This employee has no active face enrollment.")
 
             match = self.face_recognition_service.find_best_match(candidate_encoding, known_encodings)
@@ -1829,10 +1833,15 @@ class RecordBreakUseCase(BaseUseCase[RecordBreakOutputDTO]):
             enrollment_repo = uow.get_repo(FaceEnrollmentEntity, FaceEnrollmentModel)
             enrollments = await enrollment_repo.find_all(
                 FaceEnrollmentModel.status == EnrollmentStatus.ENROLLED,
+                FaceEnrollmentModel.employee_id == employee.id,
                 limit=MAX_FACE_MATCH_CANDIDATES,
             )
-            known_encodings = [(item.employee_id, item.face_encoding) for item in enrollments if item.face_encoding]
-            if not any(employee_id == employee.id for employee_id, _ in known_encodings):
+            known_encodings = [
+                (item.employee_id, item.face_encoding)
+                for item in enrollments
+                if item.employee_id == employee.id and item.face_encoding
+            ]
+            if not known_encodings:
                 raise ValueError("This employee has no active face enrollment.")
             match = self.face_recognition_service.find_best_match(candidate_encoding, known_encodings)
             if not match or match[0] != employee.id:

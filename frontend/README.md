@@ -274,7 +274,7 @@ requests; templates/face encodings are never returned by the review API. A missi
 reference photo is explicitly shown and does not mean the employee is unenrolled.
 The profile picture represents only the first saved sample unless changed separately.
 
-A capture within `FACE_ENROLLMENT_CONFLICT_THRESHOLD` (default `0.4`) of another
+A capture within `FACE_ENROLLMENT_CONFLICT_THRESHOLD` (default `0.3`) of another
 employee is blocked even if its own employee's sample is closer. The message
 shows the similar employee number, the closest distance and the limit. This
 duplicate-identity limit is separate from the attendance acceptance distance
@@ -290,11 +290,12 @@ one transaction in `biometric.face_enrollment_similarity_overrides` (employee,
 similar employee IDs/numbers, closest distance, limit, reason, approver, time).
 If that record cannot be saved, neither the sample nor its image is kept.
 
-Because approved faces can be close to another employee, every face punch
-(kiosk, clock and break) now also requires a clear winner: if the second-closest
-employee is within `FACE_MATCH_MARGIN` (default `0.05`) of the closest, the punch
-is rejected as "Face not recognized" and the employee should retry. This only
-adds rejections; it never accepts a face that was previously rejected.
+Attendance face punches are verified against only the active samples belonging to
+the employee linked to the authenticated user. This applies to kiosk punches,
+clock-in/out, break punches, and synchronized offline punches. Other employees'
+enrollments are not loaded during a punch. `FACE_MATCH_THRESHOLD` remains the
+acceptance limit, while `FACE_MATCH_MARGIN` is still used by enrollment conflict
+review when comparing multiple employee identities.
 
 For confirmed incorrect enrollment, use **Remove all face samples** for that employee.
 HR must type the employee number, give a reason, and confirm the warning. The

@@ -166,22 +166,19 @@ class ClockFaceVerificationTests(unittest.IsolatedAsyncioTestCase):
             user_id=uuid4(), image_bytes=b"image", enforce_geofence=False,
         ))
 
-    async def test_rejects_face_closer_to_another_employee(self):
+    async def test_compares_only_selected_employee_enrollments(self):
         self.enrollments = [
             SimpleNamespace(employee_id=self.employee_id, face_encoding=vector(0.4)),
             SimpleNamespace(employee_id=self.other_id, face_encoding=vector(0.1)),
         ]
-        with self.assertRaisesRegex(ValueError, "does not match the selected employee"):
-            await self.clock()
+        def compare(candidate, known):
+            self.assertTrue(all(employee_id == self.employee_id for employee_id, _ in known))
+            raise RuntimeError("comparison completed")
 
-    async def test_rejects_punch_when_another_employee_is_nearly_as_close(self):
-        self.enrollments = [
-            SimpleNamespace(employee_id=self.employee_id, face_encoding=vector(0.3)),
-            SimpleNamespace(employee_id=self.other_id, face_encoding=vector(0.32)),
-        ]
-        with self.assertLogs("app.core.face_recognition_service", level="INFO"), \
-                self.assertRaisesRegex(ValueError, "Face not recognized"):
+        self.use_case.face_recognition_service.find_best_match = Mock(side_effect=compare)
+        with self.assertRaisesRegex(RuntimeError, "comparison completed"):
             await self.clock()
+        self.use_case.face_recognition_service.find_best_match.assert_called_once()
 
     async def test_rejects_face_outside_threshold(self):
         self.enrollments = [SimpleNamespace(employee_id=self.employee_id, face_encoding=vector(0.55))]
