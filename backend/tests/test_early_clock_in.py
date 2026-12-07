@@ -137,6 +137,20 @@ class KioskAttendanceStateTests(unittest.IsolatedAsyncioTestCase):
         result, _ = await self.resolve([record], [record])
         self.assertEqual(result.next_action, "clock_out")
 
+    async def test_mobile_status_prioritizes_active_open_record(self):
+        completed = self.attendance(
+            self.now.date(), self.now - timedelta(hours=8),
+            expected_in=self.now - timedelta(hours=8),
+            expected_out=self.now - timedelta(hours=1),
+        )
+        completed.clock_out_at = self.now
+        active = self.attendance(
+            self.now.date() - timedelta(days=1), self.now - timedelta(hours=2),
+        )
+        result, _ = await self.resolve([completed], [active], for_kiosk=False)
+        self.assertEqual(result.clock_in_at, active.clock_in_at.isoformat())
+        self.assertIsNone(result.clock_out_at)
+
     async def test_qualifying_overnight_record_resolves_to_clock_out(self):
         expected_in = self.now.replace(day=12, hour=22)
         expected_out = self.now.replace(hour=6)

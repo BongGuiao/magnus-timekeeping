@@ -635,10 +635,12 @@ class GetLastAttendanceUseCase(BaseUseCase[Optional[LastAttendanceOutputDTO]]):
         self.uow = uow
 
     async def _execute(self, input_dto: GetLastAttendanceInputDTO) -> Optional[LastAttendanceOutputDTO]:
+        today_ph = datetime.now(timezone.utc).astimezone(PH_TIMEZONE).date()
         async with self.uow as uow:
             repo = uow.get_repo(AttendanceEntity, AttendanceModel)
             records = await repo.find_all(
                 AttendanceModel.user_id == input_dto.user_id,
+                AttendanceModel.work_date <= today_ph,
                 not_merged_source(),
                 order_by=[
                     AttendanceModel.work_date.desc(),
@@ -647,20 +649,21 @@ class GetLastAttendanceUseCase(BaseUseCase[Optional[LastAttendanceOutputDTO]]):
                 limit=1,
             )
 
-            active_open = None
-            if input_dto.for_kiosk:
-                open_records = await repo.find_all(
-                    *open_attendance_conditions(input_dto.user_id),
-                    order_by=func.coalesce(
-                        AttendanceModel.corrected_clock_in_at,
-                        AttendanceModel.clock_in_at,
-                    ).desc(),
-                    limit=1,
-                )
+            open_records = await repo.find_all(
+                *open_attendance_conditions(input_dto.user_id),
+                order_by=func.coalesce(
+                    AttendanceModel.corrected_clock_in_at,
+                    AttendanceModel.clock_in_at,
+                ).desc(),
+                limit=1,
+            )
+            active_open = (
+                open_records[0]
                 if open_records and attendance_allows_clock_out(
                     open_records[0], datetime.now(timezone.utc),
-                ):
-                    active_open = open_records[0]
+                )
+                else None
+            )
 
             last = active_open or (records[0] if records else None)
             if last is None:
