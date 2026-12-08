@@ -22,6 +22,7 @@ const categoryColors: Record<string, string> = {
   overtime: 'border-violet-200 bg-violet-50 text-violet-800 hover:bg-violet-100',
   ob: 'border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100',
   correction: 'border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100',
+  'edit-punches': 'border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100',
   devices: 'border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100',
   locations: 'border-cyan-200 bg-cyan-50 text-cyan-800 hover:bg-cyan-100',
   balances: 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100',
@@ -88,7 +89,7 @@ export default function TeamOverview({ role, metrics, reviews, employeeName, rev
             const content = (
               <>
               <span className="flex items-center gap-2 text-sm font-medium">
-                {item.id === 'hours' || item.id === 'punched-today' ? <Clock3 size={16} aria-hidden="true" />
+                {item.id === 'hours' || item.id === 'punched-today' || item.id === 'edit-punches' ? <Clock3 size={16} aria-hidden="true" />
                   : item.id === 'leave' ? <ClipboardCheck size={16} aria-hidden="true" />
                     : <AlertTriangle size={16} aria-hidden="true" />}
                 {item.label}

@@ -20,7 +20,7 @@ from app.attendance.application.use_case import resolve_schedule_day
 from app.attendance.domain.automatic_absence import has_automatic_absence_marker
 from app.attendance.domain.entities.overtime import OvertimeAttendance
 from app.attendance.infrastructure.correction_db_model import AttendanceCorrectionModel
-from app.attendance.infrastructure.db_model import AttendanceModel, OvertimeApplicationModel
+from app.attendance.infrastructure.db_model import AttendanceMergeModel, AttendanceModel, OvertimeApplicationModel
 from app.attendance.infrastructure.attendance_merge_queries import not_merged_source
 from app.attendance.infrastructure.entity_mapping import copy_fields
 from app.attendance.infrastructure.overtime_adapters import queue_recent_attendance_refresh
@@ -82,6 +82,18 @@ class CorrectionDecision(BaseModel):
     row_version: int = Field(ge=1)
     review_notes: str = Field(min_length=1, max_length=2000)
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class HRPunchEdit(CorrectionCreate):
+    original_clock_in_at: datetime
+    original_clock_out_at: datetime
+
+    @model_validator(mode="after")
+    def validate_original_times(self) -> "HRPunchEdit":
+        for value in (self.original_clock_in_at, self.original_clock_out_at):
+            if value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError("Original punch times must include a timezone.")
+        return self
 
 
 class ExceptionDecision(BaseModel):
@@ -210,6 +222,10 @@ def _validate_missing(day: OvertimeAttendance, payload: CorrectionCreate) -> Non
     ):
         if original is not None and original != requested:
             raise HTTPException(status_code=409, detail="Existing punches cannot be changed by a missing-punch request.")
+    _validate_punch_interval(day, payload)
+
+
+def _validate_punch_interval(day: OvertimeAttendance, payload: CorrectionCreate) -> None:
     if payload.requested_clock_out_at > datetime.now(timezone.utc):
         raise HTTPException(status_code=422, detail="Correction times cannot be in the future.")
     for name in ("first_break_out_at", "first_break_in_at", "meal_break_out_at", "meal_break_in_at",
@@ -245,6 +261,103 @@ async def require_hr_exception_access(
     if "HR_ADMIN" not in claims["role_codes"]:
         raise HTTPException(status_code=403, detail="Only HR Admins can resolve attendance exceptions.")
     return claims
+
+
+@router.post("/hr-edit/{attendance_id}", response_model=ResponseEnvelope[CorrectionDay])
+async def edit_hr_punches(
+    attendance_id: UUID, payload: HRPunchEdit,
+    claims: dict = Depends(require_hr_exception_access),
+    uow: GenUnitOfWork = Depends(get_unit_of_work),
+    es_client: AsyncElasticsearch | None = Depends(get_audit_es_client),
+):
+    actor = _actor_id(claims)
+    async with uow as active:
+        session = _session(active)
+        actor_account = await _account(session, actor)
+        row = (await session.execute(
+            select(AttendanceModel.user_id, AttendanceModel.work_date, UserModel.employee_id)
+            .join(UserModel, UserModel.id == AttendanceModel.user_id)
+            .where(AttendanceModel.id == attendance_id)
+        )).one_or_none()
+        if row is None or row.employee_id is None:
+            raise HTTPException(status_code=404, detail="Attendance record or employee profile not found.")
+        if row.employee_id == actor_account.employee_id:
+            raise HTTPException(status_code=403, detail="HR Admins cannot edit their own attendance.")
+        if row.work_date != payload.work_date:
+            raise HTTPException(status_code=409, detail="The work date changed. Reload attendance.")
+        cutoffs = await _open(session, row.employee_id, row.work_date, "APPROVAL")
+        if any(cutoff.export_batch_id is not None or cutoff.status.strip().upper() in
+               {"LOCKED", "CLOSED", "PROCESSED", "FINALIZED"} for cutoff in cutoffs):
+            raise HTTPException(status_code=409, detail="A closed or processed payroll cutoff cannot be changed.")
+        record = await _attendance(session, row.user_id, row.work_date)
+        if record is None or record.id != attendance_id:
+            raise HTTPException(status_code=409, detail="Attendance changed. Reload the record.")
+        if await session.scalar(select(AttendanceMergeModel.id).where(
+            AttendanceMergeModel.canonical_attendance_id == record.id
+        ).limit(1)):
+            raise HTTPException(status_code=409, detail="Merged attendance cannot be edited in this workflow.")
+        day = await _day(session, CorrectionAccount(row.user_id, row.employee_id), row.work_date, record)
+        originals = (day.effective_clock_in, day.effective_clock_out)
+        if None in originals or originals != (payload.original_clock_in_at, payload.original_clock_out_at):
+            raise HTTPException(status_code=409, detail="Attendance punches changed or are missing. Reload the record.")
+        if originals == (payload.requested_clock_in_at, payload.requested_clock_out_at):
+            raise HTTPException(status_code=422, detail="Change at least one punch before saving.")
+        _validate_punch_interval(day, payload)
+        if await session.scalar(select(OvertimeApplicationModel.id).where(
+            OvertimeApplicationModel.attendance_record_id == record.id,
+            OvertimeApplicationModel.status != "REJECTED",
+        ).limit(1)):
+            raise HTTPException(status_code=409, detail="Resolve existing overtime applications before editing punches.")
+        if await session.scalar(select(AttendanceCorrectionModel.id).where(
+            AttendanceCorrectionModel.employee_id == row.employee_id,
+            AttendanceCorrectionModel.work_date == row.work_date,
+            AttendanceCorrectionModel.status == "PENDING",
+        ).limit(1)):
+            raise HTTPException(status_code=409, detail="Resolve the pending attendance correction before editing punches.")
+        try:
+            values = recalculate_corrected_attendance(day, payload.requested_clock_in_at, payload.requested_clock_out_at)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        event = {
+            "actor_id": str(actor), "edited_at": datetime.now(timezone.utc).isoformat(),
+            "reason": payload.reason,
+            "original_clock_in_at": payload.original_clock_in_at.isoformat(),
+            "original_clock_out_at": payload.original_clock_out_at.isoformat(),
+            "clock_in_at": payload.requested_clock_in_at.isoformat(),
+            "clock_out_at": payload.requested_clock_out_at.isoformat(),
+        }
+        metadata = values["punch_metadata"]
+        history = metadata.get("hr_punch_edits", [])
+        if not isinstance(history, list):
+            raise HTTPException(status_code=409, detail="Attendance edit history is invalid.")
+        metadata["hr_punch_edits"] = [*history, event]
+        record.corrected_clock_in_at = payload.requested_clock_in_at
+        record.corrected_clock_out_at = payload.requested_clock_out_at
+        for name, value in values.items():
+            setattr(record, name, value)
+        record.is_manual_entry = True
+        record.correction_reason = payload.reason
+        record.approved_by_id = actor
+        record.approved_at = datetime.now(timezone.utc)
+        record.updated_by = actor
+        for cutoff in cutoffs:
+            cutoff.calculation_version = None
+            cutoff.updated_by = actor
+            cutoff.row_version += 1
+            await session.execute(update(EmployeeCutoffResultModel).where(
+                EmployeeCutoffResultModel.cutoff_id == cutoff.id,
+                EmployeeCutoffResultModel.employee_id == row.employee_id,
+            ).values(employee_confirmation_status="PENDING", supervisor_status="PENDING", hr_status="PENDING", payroll_status="HOLD"))
+        await session.flush()
+        result = CorrectionDay(
+            work_date=row.work_date, clock_in_at=payload.requested_clock_in_at,
+            clock_out_at=payload.requested_clock_out_at, expected_clock_in_at=day.expected_clock_in_at,
+            expected_clock_out_at=day.expected_clock_out_at,
+        )
+    queue_recent_attendance_refresh(row.user_id)
+    await log_entity_action(es_client, user_id=actor, action="EDIT_PUNCHES", resource="attendance",
+                            resource_id=str(attendance_id), after=event)
+    return ResponseEnvelope(status="success", data=result)
 
 
 def _exception_requests(actor: UUID):

@@ -128,6 +128,8 @@ The request covers the complete clock-in-to-clock-out interval without break ded
 
 Corrections are subject to schedule, attendance and cutoff eligibility. Existing punches are protected; if your situation cannot be filed or an existing punch needs changing, contact HR.
 
+In HR Admin mode, choose **Edit clock-in / clock-out** on Dashboard, enter the employee number and work date, and load the attendance. Select **Edit punches**, enter the verified Philippine times and a reason, then save. HR Admins cannot edit their own attendance. This action edits completed, valid, unmerged attendance only, after the scheduled shift ends and before the attendance approval deadline; locked, finalized or processed cutoffs are blocked. Resolve pending corrections and overtime applications first. Original punches and the edit history are retained. Recalculate and review cutoff attendance before finalizing.
+
 > Filing deadlines matter. A submitted request is not an approval. Check the application number and status, and follow up before the cutoff’s applicable deadlines.
 
 ### 2.8 HR Admin regularization candidates

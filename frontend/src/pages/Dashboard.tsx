@@ -45,6 +45,7 @@ import SupervisorAttendanceLocationsPanel from '../features/attendance/Superviso
 import OfflineAttendanceReviewPanel from '../features/attendance/OfflineAttendanceReviewPanel'
 import UnresolvedAttendanceApprovals from '../features/attendance/UnresolvedAttendanceApprovals'
 import AttendanceExceptionsPanel from '../features/attendance/AttendanceExceptionsPanel'
+import HRPunchEditPanel from '../features/attendance/HRPunchEditPanel'
 import RegularizationDashboard, { RegularizationNotice, useRegularizationDashboard } from '../features/employees/RegularizationDashboard'
 import LeaveApprovalReversal from '../features/employees/LeaveApprovalReversal'
 import {
@@ -229,6 +230,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
   const [adminPanel, setAdminPanel] = useState<AdminDashboardPanel | null>(null)
   const [isOfflineReviewOpen, setIsOfflineReviewOpen] = useState(false)
   const [isAttendanceExceptionsOpen, setIsAttendanceExceptionsOpen] = useState(false)
+  const [isPunchEditOpen, setIsPunchEditOpen] = useState(false)
   const [isRegularizationOpen, setIsRegularizationOpen] = useState(false)
   const [isLeaveReversalOpen, setIsLeaveReversalOpen] = useState(false)
   const [isOvertimeReversalOpen, setIsOvertimeReversalOpen] = useState(false)
@@ -293,6 +295,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     const updateRole = () => {
       setDashboardRole({ role: getSelectedDashboardRole(), code: getSelectedDashboardRoleCode() })
       setIsAttendanceExceptionsOpen(false)
+      setIsPunchEditOpen(false)
       setIsRegularizationOpen(false)
       setIsLeaveReversalOpen(false)
       setIsOvertimeReversalOpen(false)
@@ -1019,6 +1022,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     setAdminPanel(null)
     setIsOfflineReviewOpen(false)
     setIsAttendanceExceptionsOpen(false)
+    setIsPunchEditOpen(false)
     setIsRegularizationOpen(false)
     setIsLeaveReversalOpen(false)
     setIsOvertimeReversalOpen(false)
@@ -1225,6 +1229,11 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
       }
     })
   adminMetrics.push(absenceAlertMetric)
+  if (isHrAdminDashboard && canReadOrgAttendance) adminMetrics.push({
+    id: 'edit-punches', label: 'Edit clock-in / clock-out',
+    open: isPunchEditOpen, controls: 'hr-punch-edit',
+    onClick: () => toggleTeamReview(isPunchEditOpen, () => setIsPunchEditOpen(true)),
+  })
   const adminReviews: TeamOverviewItem[] = []
   if (canReviewTeamLeave && canReadOrgAttendance) adminReviews.push({
     id: 'leave', label: 'All pending leave',
@@ -1312,6 +1321,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
         {isAbsenceAlertsOpen && (
           <AbsenceAlerts state={absenceAlerts} onClose={() => setIsAbsenceAlertsOpen(false)} />
         )}
+        {isHrAdminDashboard && canReadOrgAttendance && isPunchEditOpen && <HRPunchEditPanel onClose={() => setIsPunchEditOpen(false)} />}
         {isHrAdminDashboard && isRegularizationOpen && <RegularizationDashboard state={regularization} />}
         {(isHrAdminDashboard || isSupervisorReturnDashboard) && isLeaveReversalOpen &&
           <LeaveApprovalReversal dashboardRoleCode={isHrAdminDashboard ? 'HR_ADMIN' : 'SUPERVISOR'} />}

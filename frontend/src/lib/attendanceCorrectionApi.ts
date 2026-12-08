@@ -32,6 +32,21 @@ export interface CorrectionDay {
 const path = '/attendance/corrections'
 const hrExceptionsPath = `${path}/hr-exceptions`
 
+export async function editAttendancePunches(id: string, payload: {
+  work_date: string
+  original_clock_in_at: string
+  original_clock_out_at: string
+  requested_clock_in_at: string
+  requested_clock_out_at: string
+  reason: string
+}): Promise<void> {
+  try {
+    await apiClient.post(`${path}/hr-edit/${encodeURIComponent(id)}`, payload)
+  } catch (error) {
+    throw new Error(getAttendanceErrorMessage(error, 'Could not edit attendance punches.'))
+  }
+}
+
 export interface AttendanceExceptionSchedule {
   schedule_code: string
   expected_clock_in_at: string

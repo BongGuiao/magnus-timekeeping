@@ -241,6 +241,112 @@ class HRExceptionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(session.execute.await_count, 1)
 
 
+class HRPunchEditTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.actor, self.employee_id = uuid4(), uuid4()
+        self.record = day(clock_in_at=START, clock_out_at=END)
+        self.row = SimpleNamespace(user_id=self.record.user_id, employee_id=self.employee_id, work_date=WORK_DATE)
+        self.cutoff = SimpleNamespace(
+            id=uuid4(), export_batch_id=None, status="SCHEDULED", calculation_version="TIME_TOTALS_V1", row_version=1,
+        )
+        self.session = SimpleNamespace(
+            execute=AsyncMock(side_effect=[SimpleNamespace(one_or_none=lambda: self.row), None]),
+            scalar=AsyncMock(return_value=None), flush=AsyncMock(),
+        )
+        self.patches = [
+            patch.object(corrections, "_account", new=AsyncMock(return_value=corrections.CorrectionAccount(self.actor, uuid4()))),
+            patch.object(corrections, "_open", new=AsyncMock(return_value=[self.cutoff])),
+            patch.object(corrections, "_attendance", new=AsyncMock(return_value=self.record)),
+            patch.object(corrections, "_day", new=AsyncMock(return_value=self.record)),
+            patch.object(corrections, "queue_recent_attendance_refresh"),
+            patch.object(corrections, "log_entity_action", new=AsyncMock()),
+        ]
+        for item in self.patches:
+            item.start()
+            self.addCleanup(item.stop)
+
+    def edit_payload(self, **changes):
+        values = dict(
+            work_date=WORK_DATE, original_clock_in_at=START, original_clock_out_at=END,
+            requested_clock_in_at=START + timedelta(minutes=30), requested_clock_out_at=END,
+            reason="Verified with employee",
+        )
+        values.update(changes)
+        return corrections.HRPunchEdit(**values)
+
+    async def submit(self, payload=None):
+        return await corrections.edit_hr_punches(
+            self.record.id, payload or self.edit_payload(), claims={"sub": str(self.actor)},
+            uow=TransactionUnitOfWork(self.session), es_client=None,
+        )
+
+    async def test_edit_preserves_raw_punches_and_records_history_and_invalidates_cutoff(self):
+        result = await self.submit()
+        self.assertEqual(self.record.clock_in_at, START)
+        self.assertEqual(self.record.clock_out_at, END)
+        self.assertEqual(result.data.clock_in_at, START + timedelta(minutes=30))
+        self.assertEqual(self.record.corrected_clock_in_at, result.data.clock_in_at)
+        self.assertEqual(self.record.late_minutes, 25)
+        event = self.record.punch_metadata["hr_punch_edits"][0]
+        self.assertEqual(event["actor_id"], str(self.actor))
+        self.assertEqual(event["reason"], "Verified with employee")
+        self.assertEqual(event["original_clock_in_at"], START.isoformat())
+        self.assertIsNone(self.cutoff.calculation_version)
+        self.assertEqual(self.cutoff.row_version, 2)
+
+    async def test_self_edit_and_stale_punch_are_rejected_without_writes(self):
+        corrections._account.return_value = corrections.CorrectionAccount(self.actor, self.employee_id)
+        with self.assertRaises(HTTPException) as error:
+            await self.submit()
+        self.assertEqual(error.exception.status_code, 403)
+        self.session.flush.assert_not_awaited()
+
+        corrections._account.return_value = corrections.CorrectionAccount(self.actor, uuid4())
+        self.session.execute.side_effect = [SimpleNamespace(one_or_none=lambda: self.row)]
+        with self.assertRaises(HTTPException) as error:
+            await self.submit(self.edit_payload(original_clock_out_at=END - timedelta(minutes=1)))
+        self.assertEqual(error.exception.status_code, 409)
+        self.session.flush.assert_not_awaited()
+
+    async def test_repeated_edits_keep_history_and_reject_no_change(self):
+        await self.submit()
+        self.session.execute.side_effect = [SimpleNamespace(one_or_none=lambda: self.row), None]
+        changed_start = START + timedelta(minutes=30)
+        with self.assertRaises(HTTPException) as error:
+            await self.submit(self.edit_payload(original_clock_in_at=changed_start))
+        self.assertEqual(error.exception.status_code, 422)
+        self.session.execute.side_effect = [SimpleNamespace(one_or_none=lambda: self.row), None]
+        await self.submit(self.edit_payload(
+            original_clock_in_at=changed_start, requested_clock_in_at=START + timedelta(minutes=45),
+        ))
+        self.assertEqual(len(self.record.punch_metadata["hr_punch_edits"]), 2)
+        self.assertEqual(self.record.punch_metadata["hr_punch_edits"][1]["original_clock_in_at"], changed_start.isoformat())
+        self.assertEqual(self.record.clock_in_at, START)
+
+    async def test_merged_overtime_and_pending_requests_block_edits(self):
+        for blocking_query in range(3):
+            with self.subTest(blocking_query=blocking_query):
+                self.session.execute.side_effect = [SimpleNamespace(one_or_none=lambda: self.row)]
+                self.session.scalar.side_effect = [None] * blocking_query + [uuid4()]
+                with self.assertRaises(HTTPException) as error:
+                    await self.submit()
+                self.assertEqual(error.exception.status_code, 409)
+                self.session.flush.assert_not_awaited()
+
+    async def test_closed_cutoff_and_break_outside_new_punches_are_rejected(self):
+        self.cutoff.status = "PROCESSED"
+        with self.assertRaises(HTTPException) as error:
+            await self.submit()
+        self.assertEqual(error.exception.status_code, 409)
+        self.cutoff.status = "SCHEDULED"
+        self.record.first_break_out_at = START + timedelta(minutes=10)
+        self.session.execute.side_effect = [SimpleNamespace(one_or_none=lambda: self.row)]
+        with self.assertRaises(HTTPException) as error:
+            await self.submit()
+        self.assertEqual(error.exception.status_code, 409)
+        self.session.flush.assert_not_awaited()
+
+
 class TransactionUnitOfWork:
     def __init__(self, session):
         self.session = session
