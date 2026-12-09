@@ -16,6 +16,18 @@ class ShiftCoverage:
     capacity_minutes: int
     worked_start: datetime | None = None
     worked_end: datetime | None = None
+    meal_break_minutes: int = 0
+
+
+def auto_deducted_meal_break_minutes(break_rules: list[dict[str, Any]]) -> int:
+    """Return configured minutes for auto-deduct unpaid meal-break rules."""
+    return sum(
+        max(int(rule["break_minutes"]), 0)
+        for rule in break_rules
+        if rule.get("break_slot") == "MEAL_BREAK"
+        and rule.get("segment_type") == "UNPAID_BREAK"
+        and rule.get("auto_deduct") is True
+    )
 
 
 def requires_scheduled_work(work_type: str, day_type: str) -> bool:
@@ -67,6 +79,7 @@ def shift_coverage(
     day_type: str = "REG",
     clock_in_at: datetime | None = None,
     clock_out_at: datetime | None = None,
+    meal_break_minutes: int = 0,
 ) -> ShiftCoverage | None:
     if (
         expected_clock_in_at is None
@@ -82,6 +95,7 @@ def shift_coverage(
         capacity_minutes=max(0, (required_minutes or 0) - max(credited_work_minutes, 0)),
         worked_start=clock_in_at,
         worked_end=clock_out_at,
+        meal_break_minutes=max(meal_break_minutes, 0),
     )
 
 
@@ -106,18 +120,30 @@ def allocate_official_business_minutes(
     Credit per shift is capped at the shift's remaining required minutes, so
     worked time plus official business never exceeds the schedule. Pass the same
     ``used_minutes`` mapping across requests to share each shift's capacity.
+    Configured auto-deduct meal breaks follow the schedule template regardless
+    of the OB period's duration.
     """
     used = used_minutes if used_minutes is not None else {}
-    remaining = max(approved_minutes, 0)
-    allocation: dict[date, int] = {}
+    shift_windows: list[tuple[ShiftCoverage, datetime, datetime, int]] = []
+    lunch_deduction_minutes = 0
     for shift in sorted(shifts, key=lambda item: item.scheduled_start):
-        if remaining <= 0:
-            break
         window_start = max(start_at, shift.scheduled_start)
         window_end = min(end_at, shift.scheduled_end)
         if window_end <= window_start:
             continue
-        seconds = (window_end - window_start).total_seconds()
+        lunch_minutes = shift.meal_break_minutes
+        shift_windows.append((shift, window_start, window_end, lunch_minutes))
+        lunch_deduction_minutes += lunch_minutes
+
+    remaining = max(approved_minutes - lunch_deduction_minutes, 0)
+    allocation: dict[date, int] = {}
+    for shift, window_start, window_end, lunch_minutes in shift_windows:
+        if remaining <= 0:
+            break
+        seconds = (
+            (window_end - window_start).total_seconds()
+            - lunch_minutes * 60
+        )
         if shift.worked_start is not None:
             seconds -= _overlap_seconds(
                 window_start,
@@ -126,7 +152,7 @@ def allocate_official_business_minutes(
                 shift.worked_end or shift.scheduled_end,
             )
         capacity = shift.capacity_minutes - used.get(shift.work_date, 0)
-        credited = min(int(seconds // 60), capacity, remaining)
+        credited = min(max(int(seconds // 60), 0), capacity, remaining)
         if credited <= 0:
             continue
         allocation[shift.work_date] = allocation.get(shift.work_date, 0) + credited

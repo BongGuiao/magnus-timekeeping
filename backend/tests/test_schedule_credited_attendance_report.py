@@ -71,7 +71,7 @@ class ScheduleCreditedAttendanceReportTests(unittest.TestCase):
         )
 
         _attach_official_business(
-            [(employee_id, record, 480)],
+            [(employee_id, record, 480, 0)],
             {employee_id: [request]},
             work_date,
             work_date,
@@ -81,6 +81,54 @@ class ScheduleCreditedAttendanceReportTests(unittest.TestCase):
         self.assertIsNone(record.clock_out_at)
         self.assertEqual(record.worked_minutes, 240)
         self.assertEqual(record.official_business_requests[0].credited_minutes, 120)
+
+    def test_official_business_uses_configured_auto_deduct_meal_break(self) -> None:
+        employee_id = uuid4()
+        work_date = date(2026, 10, 8)
+        timezone = ZoneInfo("Asia/Manila")
+        record = AttendanceDetailReportRecord(
+            attendance_id=None,
+            employee_no="EMP-0001",
+            employee_name="Test Employee",
+            work_date=work_date,
+            schedule_code="DAY",
+            expected_clock_in_at=datetime(2026, 10, 8, 8, tzinfo=timezone),
+            expected_clock_out_at=datetime(2026, 10, 8, 17, tzinfo=timezone),
+            clock_in_at=None,
+            clock_out_at=None,
+            record_status="NO_PUNCH",
+            attendance_mode="SCHEDULE_CREDITED",
+            is_absent=False,
+            work_type="REG",
+            day_type="REG",
+            late_minutes=0,
+            undertime_minutes=0,
+            worked_minutes=None,
+            regular_overtime_minutes=0,
+            night_differential_minutes=0,
+            night_differential_overtime_minutes=0,
+            overtime_applications=[],
+            leave_applications=[],
+            official_business_requests=[],
+        )
+        request = SimpleNamespace(
+            request_no="OB-002",
+            requested_minutes=360,
+            approved_minutes=360,
+            status="APPROVED",
+            start_at=datetime(2026, 10, 8, 8, tzinfo=timezone),
+            end_at=datetime(2026, 10, 8, 14, tzinfo=timezone),
+        )
+
+        _attach_official_business(
+            [(employee_id, record, 480, 45)],
+            {employee_id: [request]},
+            work_date,
+            work_date,
+        )
+
+        self.assertEqual(record.official_business_requests[0].credited_minutes, 315)
+        self.assertEqual(record.worked_minutes, 165)
 
     def test_schedule_credit_is_not_reported_as_work_on_nonworking_holiday(self) -> None:
         employee_id = uuid4()
@@ -113,7 +161,7 @@ class ScheduleCreditedAttendanceReportTests(unittest.TestCase):
         )
 
         _attach_official_business(
-            [(employee_id, record, 480)],
+            [(employee_id, record, 480, 0)],
             {},
             work_date,
             work_date,
@@ -177,7 +225,12 @@ class AttendanceReportLeaveTests(unittest.IsolatedAsyncioTestCase):
             night_differential_overtime_minutes=0, overtime_applications=[], leave_applications=leave,
             official_business_requests=[],
         )
-        _attach_official_business([(self.employee_id, record, 480)], {}, date(2026, 12, 2), date(2026, 12, 2))
+        _attach_official_business(
+            [(self.employee_id, record, 480, 0)],
+            {},
+            date(2026, 12, 2),
+            date(2026, 12, 2),
+        )
         self.assertEqual(record.worked_minutes, 480)
 
     async def test_explicit_dates_take_precedence_and_midnight_is_exclusive(self):

@@ -116,7 +116,7 @@ The request covers the complete clock-in-to-clock-out interval without break ded
 
 1. Choose File Official Business on Dashboard. Enter the start and end, destination and purpose. Add client, job order, geofence or vehicle details if applicable.
 
-2. Check requested minutes. Choose Save as draft to finish later or Submit for approval to send it. Submit a saved draft from My Official Business Requests.
+2. Check requested minutes. Payroll applies the schedule template's auto-deduct unpaid meal-break minutes to approved official business (60 minutes when configured), regardless of the filed period's duration. Choose Save as draft to finish later or Submit for approval to send it. Submit a saved draft from My Official Business Requests.
 
 3. Track the request status. Overlapping draft, pending or approved requests are not allowed.
 

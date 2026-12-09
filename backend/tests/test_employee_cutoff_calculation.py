@@ -504,7 +504,7 @@ class EmployeeCutoffCalculationTests(unittest.TestCase):
         )[0]
 
     def _attendance(self, employee_id, work_date, start, end, *, punch_in=None, punch_out=None,
-                    absent=False, late=0, undertime=0):
+                    absent=False, late=0, undertime=0, meal_break_minutes=0):
         timezone = ZoneInfo("Asia/Manila")
         return AttendanceFact(
             employee_id=employee_id,
@@ -521,6 +521,7 @@ class EmployeeCutoffCalculationTests(unittest.TestCase):
             expected_clock_out_at=end.replace(tzinfo=timezone),
             clock_in_at=punch_in.replace(tzinfo=timezone) if punch_in else None,
             clock_out_at=punch_out.replace(tzinfo=timezone) if punch_out else None,
+            meal_break_minutes=meal_break_minutes,
         )
 
     def test_official_business_outside_scheduled_shift_is_not_credited(self) -> None:
@@ -613,6 +614,46 @@ class EmployeeCutoffCalculationTests(unittest.TestCase):
 
         self.assertEqual(totals.official_business_minutes, 480)
         self.assertEqual(totals.absence_minutes, 480)
+
+    def test_official_business_follows_configured_meal_break_for_any_duration(self) -> None:
+        employee_id = uuid4()
+        timezone = ZoneInfo("Asia/Manila")
+        cases = (
+            (10, 0, 120, 60, 60),
+            (13, 0, 300, 60, 240),
+            (13, 1, 301, 60, 241),
+            (14, 0, 360, 60, 300),
+            (14, 0, 360, 30, 330),
+            (14, 0, 360, 0, 360),
+        )
+        for end_hour, end_minute, approved_minutes, meal_break_minutes, expected_minutes in cases:
+            with self.subTest(
+                end_hour=end_hour,
+                end_minute=end_minute,
+                meal_break_minutes=meal_break_minutes,
+            ):
+                totals = self._official_business_totals(
+                    [
+                        self._attendance(
+                            employee_id,
+                            date(2026, 10, 6),
+                            datetime(2026, 10, 6, 8),
+                            datetime(2026, 10, 6, 17),
+                            absent=True,
+                            meal_break_minutes=meal_break_minutes,
+                        )
+                    ],
+                    [
+                        OfficialBusinessFact(
+                            employee_id,
+                            datetime(2026, 10, 6, 8, tzinfo=timezone),
+                            datetime(2026, 10, 6, end_hour, end_minute, tzinfo=timezone),
+                            approved_minutes,
+                        )
+                    ],
+                )
+
+                self.assertEqual(totals.official_business_minutes, expected_minutes)
 
     def test_official_business_on_unrecorded_scheduled_day_requires_the_schedule(self) -> None:
         employee_id = uuid4()

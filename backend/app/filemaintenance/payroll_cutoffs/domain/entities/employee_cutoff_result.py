@@ -37,6 +37,7 @@ class AttendanceFact:
     clock_in_at: datetime | None = None
     clock_out_at: datetime | None = None
     schedule_credited: bool = False
+    meal_break_minutes: int = 0
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,7 @@ class ScheduledDayFact:
     schedule_credited: bool = False
     work_type: str = "REG"
     day_type: str = "REG"
+    meal_break_minutes: int = 0
 
 
 @dataclass(frozen=True)
@@ -399,6 +401,7 @@ def calculate_employee_cutoff_totals(
                 if record.is_absent or record.schedule_credited
                 else record.clock_out_at
             ),
+            meal_break_minutes=record.meal_break_minutes,
         )
         if coverage is not None:
             shifts_by_employee.setdefault(record.employee_id, []).append(coverage)
@@ -424,6 +427,7 @@ def calculate_employee_cutoff_totals(
                 if day.schedule_credited
                 else 0
             ),
+            meal_break_minutes=day.meal_break_minutes,
         )
         if coverage is not None:
             shifts_by_employee.setdefault(day.employee_id, []).append(coverage)

@@ -18,6 +18,7 @@ from app.core.generics.uow import GenUnitOfWork
 from app.attendance.domain.entities.attendance import AttendanceEntity
 from app.attendance.domain.automatic_absence import AUTO_ABSENCE_KEY, has_automatic_absence_marker
 from app.attendance.domain.shift import open_shift_expired, to_utc
+from app.attendance.domain.worked_minutes import auto_deducted_meal_break_minutes
 from app.attendance.infrastructure.db_model import AttendanceModel
 from app.attendance.infrastructure.attendance_merge_queries import not_merged_source
 from app.attendance.infrastructure.punch_exceptions import PunchRuleViolation
@@ -318,13 +319,11 @@ def calculate_net_nonpayable_break_minutes(
             0,
             int(rule["break_minutes"]) - meal_duration,
         )
-    auto_deduct_minutes = sum(
-        int(rule["break_minutes"])
-        for rule in rules
-        if rule["break_slot"] == "MEAL_BREAK"
-        and rule["segment_type"] == "UNPAID_BREAK"
-        and rule["auto_deduct"]
-        and getattr(record, BREAK_SLOT_FIELDS[rule["break_slot"]][0]) is None
+    meal_break_start_field = BREAK_SLOT_FIELDS["MEAL_BREAK"][0]
+    auto_deduct_minutes = (
+        auto_deducted_meal_break_minutes(rules)
+        if getattr(record, meal_break_start_field) is None
+        else 0
     )
     return min(
         int(gross_seconds // 60),

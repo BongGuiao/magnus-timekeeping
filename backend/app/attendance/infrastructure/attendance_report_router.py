@@ -461,7 +461,9 @@ async def _load_report_leave(
 
 
 def _attach_official_business(
-    coverage_inputs: list[tuple[UUID, "AttendanceDetailReportRecord", int | None]],
+    coverage_inputs: list[
+        tuple[UUID, "AttendanceDetailReportRecord", int | None, int]
+    ],
     requests_by_employee: dict[UUID, list[OfficialBusinessRequestModel]],
     from_date: date,
     to_date: date,
@@ -469,7 +471,7 @@ def _attach_official_business(
     """Show each request on the dates it touches with the minutes credited by payroll."""
     records_by_key: dict[tuple[UUID, date], AttendanceDetailReportRecord] = {}
     shifts_by_employee: dict[UUID, list] = {}
-    for employee_id, record, required_minutes in coverage_inputs:
+    for employee_id, record, required_minutes, meal_break_minutes in coverage_inputs:
         records_by_key[(employee_id, record.work_date)] = record
         approved_leave_minutes = min(
             max(required_minutes or 0, 0),
@@ -501,6 +503,7 @@ def _attach_official_business(
                 if record.is_absent or record.attendance_mode == "SCHEDULE_CREDITED"
                 else record.clock_out_at
             ),
+            meal_break_minutes=meal_break_minutes,
         )
         if coverage is not None:
             shifts_by_employee.setdefault(employee_id, []).append(coverage)
@@ -540,7 +543,7 @@ def _attach_official_business(
                     )
                 )
 
-    for _, record, required_minutes in coverage_inputs:
+    for _, record, required_minutes, _ in coverage_inputs:
         if record.attendance_mode != "SCHEDULE_CREDITED":
             continue
         if record.is_absent:
@@ -1280,6 +1283,10 @@ async def get_attendance_detail_report(
                 business_requests_by_employee.setdefault(request.employee_id, []).append(request)
 
         template_ids = {
+            attendance.schedule_template_id
+            for attendance, _, _, _ in rows
+            if attendance.schedule_template_id is not None
+        } | {
             assignment.schedule_template_id
             for assignment_rows in assignments_by_employee.values()
             for assignment, _ in assignment_rows
@@ -1314,6 +1321,19 @@ async def get_attendance_detail_report(
                 await session.scalars(
                     select(ScheduleTemplateModel).where(
                         ScheduleTemplateModel.id.in_(template_ids)
+                    )
+                )
+            ).all()
+        } if template_ids else {}
+        meal_break_minutes_by_template = {
+            segment.schedule_template_id: segment.break_minutes
+            for segment in (
+                await session.scalars(
+                    select(ScheduleSegmentModel).where(
+                        ScheduleSegmentModel.schedule_template_id.in_(template_ids),
+                        ScheduleSegmentModel.break_slot == "MEAL_BREAK",
+                        ScheduleSegmentModel.segment_type == "UNPAID_BREAK",
+                        ScheduleSegmentModel.auto_deduct.is_(True),
                     )
                 )
             ).all()
@@ -1535,9 +1555,20 @@ async def get_attendance_detail_report(
                 )
                 for attendance, employee, schedule_code, required_minutes in rows
         ]
-        coverage_inputs: list[tuple[UUID, AttendanceDetailReportRecord, int | None]] = [
-            (employee.id, record, required_minutes)
-            for (_, employee, _, required_minutes), record in zip(rows, report_records)
+        coverage_inputs: list[
+            tuple[UUID, AttendanceDetailReportRecord, int | None, int]
+        ] = [
+            (
+                employee.id,
+                record,
+                required_minutes,
+                meal_break_minutes_by_template.get(
+                    attendance.schedule_template_id, 0
+                ),
+            )
+            for (attendance, employee, _, required_minutes), record in zip(
+                rows, report_records
+            )
         ]
 
         existing_attendance_dates = {
@@ -1652,6 +1683,9 @@ async def get_attendance_detail_report(
                         employee_id,
                         report_records[-1],
                         template.required_minutes if is_workday and template else None,
+                        meal_break_minutes_by_template.get(
+                            selected_template_id, 0
+                        ),
                     )
                 )
 

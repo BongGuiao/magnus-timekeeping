@@ -13,7 +13,10 @@ from app.attendance.application.use_case import (
     resolve_attendance_day_type,
     resolve_schedule_day,
 )
-from app.attendance.domain.worked_minutes import requires_scheduled_work
+from app.attendance.domain.worked_minutes import (
+    auto_deducted_meal_break_minutes,
+    requires_scheduled_work,
+)
 from app.attendance.infrastructure.db_model import (
     AttendanceModel,
     OfficialBusinessRequestModel,
@@ -69,6 +72,7 @@ from app.filemaintenance.payroll_cutoffs.infrastructure.employee_cutoff_result_d
 )
 from app.filemaintenance.schedule.infrastructure.db_model import (
     EmployeeScheduleAssignmentModel,
+    ScheduleSegmentModel,
     ScheduleTemplateModel,
 )
 from app.payroll.infrastructure.db_model import GrossPayRunModel, PayrollSystemParametersModel
@@ -149,6 +153,9 @@ async def _scheduled_days_without_attendance(
                 template.required_minutes if template is not None else 0
             ) or 0
         scheduled_minutes = template_minutes[schedule.schedule_template_id]
+        meal_break_minutes = auto_deducted_meal_break_minutes(
+            (schedule.schedule_context or {}).get("break_rules", [])
+        )
         day_type = await resolve_attendance_day_type(session, employee_id, work_date)
         facts.append(
             ScheduledDayFact(
@@ -160,6 +167,7 @@ async def _scheduled_days_without_attendance(
                 work_type=schedule.work_type,
                 day_type=day_type,
                 schedule_credited=schedule.attendance_mode == "SCHEDULE_CREDITED",
+                meal_break_minutes=meal_break_minutes,
             )
         )
     return facts
@@ -962,11 +970,22 @@ class CalculateEmployeeCutoffResultsUseCase:
                         AttendanceModel,
                         UserModel.employee_id,
                         ScheduleTemplateModel.required_minutes,
+                        ScheduleSegmentModel.break_minutes,
                     )
                     .join(UserModel, UserModel.id == AttendanceModel.user_id)
                     .outerjoin(
                         ScheduleTemplateModel,
                         ScheduleTemplateModel.id == AttendanceModel.schedule_template_id,
+                    )
+                    .outerjoin(
+                        ScheduleSegmentModel,
+                        and_(
+                            ScheduleSegmentModel.schedule_template_id
+                            == AttendanceModel.schedule_template_id,
+                            ScheduleSegmentModel.break_slot == "MEAL_BREAK",
+                            ScheduleSegmentModel.segment_type == "UNPAID_BREAK",
+                            ScheduleSegmentModel.auto_deduct.is_(True),
+                        ),
                     )
                     .where(
                         UserModel.employee_id.in_(employee_ids),
@@ -992,6 +1011,7 @@ class CalculateEmployeeCutoffResultsUseCase:
                         expected_clock_out_at=record.expected_clock_out_at,
                         clock_in_at=record.corrected_clock_in_at or record.clock_in_at,
                         clock_out_at=record.corrected_clock_out_at or record.clock_out_at,
+                        meal_break_minutes=meal_break_minutes or 0,
                         schedule_credited=(
                             _schedule_mode_for_date(
                                 schedule_assignment_rows,
@@ -1001,7 +1021,8 @@ class CalculateEmployeeCutoffResultsUseCase:
                             == "SCHEDULE_CREDITED"
                         ),
                     )
-                    for record, employee_id, required_minutes in attendance_result.all()
+                    for record, employee_id, required_minutes, meal_break_minutes
+                    in attendance_result.all()
                 ]
 
                 leave_statement = select(LeaveApplicationModel).where(
