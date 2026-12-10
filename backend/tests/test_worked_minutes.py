@@ -7,6 +7,8 @@ from app.attendance.application.use_case import (
     calculate_net_nonpayable_break_minutes,
 )
 from app.attendance.domain.worked_minutes import (
+    ShiftCoverage,
+    allocate_official_business_minutes,
     net_worked_minutes,
     requires_scheduled_work,
     scheduled_work_minutes,
@@ -15,6 +17,46 @@ from app.attendance.domain.entities.attendance import AttendanceEntity
 
 
 class WorkedMinutesTests(unittest.TestCase):
+    def test_official_business_allocation_deducts_meal_without_consuming_request_budget(self) -> None:
+        shift_start = datetime(2026, 12, 23, 9, tzinfo=timezone(timedelta(hours=8)))
+        shift_end = datetime(2026, 12, 23, 18, tzinfo=timezone(timedelta(hours=8)))
+        shift = ShiftCoverage(
+            work_date=shift_start.date(),
+            scheduled_start=shift_start,
+            scheduled_end=shift_end,
+            capacity_minutes=480,
+            meal_break_minutes=60,
+        )
+
+        allocation = allocate_official_business_minutes(
+            shift_start,
+            shift_end,
+            540,
+            [shift],
+        )
+
+        self.assertEqual(allocation, {shift_start.date(): 480})
+
+    def test_official_business_allocation_credits_partial_shift_without_auto_deducting_full_meal(self) -> None:
+        shift_start = datetime(2026, 12, 23, 9, tzinfo=timezone(timedelta(hours=8)))
+        shift_end = datetime(2026, 12, 23, 18, tzinfo=timezone(timedelta(hours=8)))
+        shift = ShiftCoverage(
+            work_date=shift_start.date(),
+            scheduled_start=shift_start,
+            scheduled_end=shift_end,
+            capacity_minutes=480,
+            meal_break_minutes=60,
+        )
+
+        allocation = allocate_official_business_minutes(
+            shift_start,
+            shift_start + timedelta(hours=4),
+            60,
+            [shift],
+        )
+
+        self.assertEqual(allocation, {shift_start.date(): 60})
+
     def test_scheduled_work_minutes_excludes_lateness_and_undertime(self) -> None:
         self.assertEqual(scheduled_work_minutes(480, 0, 0), 480)
         self.assertEqual(scheduled_work_minutes(480, 15, 0), 465)

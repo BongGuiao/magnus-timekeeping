@@ -125,7 +125,6 @@ def allocate_official_business_minutes(
     """
     used = used_minutes if used_minutes is not None else {}
     shift_windows: list[tuple[ShiftCoverage, datetime, datetime, int]] = []
-    lunch_deduction_minutes = 0
     for shift in sorted(shifts, key=lambda item: item.scheduled_start):
         window_start = max(start_at, shift.scheduled_start)
         window_end = min(end_at, shift.scheduled_end)
@@ -133,9 +132,8 @@ def allocate_official_business_minutes(
             continue
         lunch_minutes = shift.meal_break_minutes
         shift_windows.append((shift, window_start, window_end, lunch_minutes))
-        lunch_deduction_minutes += lunch_minutes
 
-    remaining = max(approved_minutes - lunch_deduction_minutes, 0)
+    remaining = max(approved_minutes, 0)
     allocation: dict[date, int] = {}
     for shift, window_start, window_end, lunch_minutes in shift_windows:
         if remaining <= 0:
