@@ -175,7 +175,8 @@ def _application_schema(record: OvertimeApplicationRecord) -> OvertimeApplicatio
     return OvertimeApplicationSchema(
         id=application.id,
         application_no=application.application_no,
-        attendance_record_id=record.attendance.id,
+        attendance_record_id=application.attendance_record_id,
+        official_business_request_id=application.official_business_request_id,
         employee_id=employee.id,
         employee_code=employee.employee_no,
         employee_name=employee.display_name,
@@ -430,22 +431,31 @@ async def get_my_overtime_applications(
     response_model=ResponseEnvelope[list[OvertimeApplicationSchema]],
 )
 async def get_pending_overtime_applications(
-    claims: dict = Depends(require_approval_permission("overtime.approve_team")),
+    claims: dict = Depends(require_approval_permission("overtime.approve_team", allow_hr_admin=True)),
     use_case: ListPendingOvertimeApplicationsUseCase = Depends(get_list_pending_overtime_applications_use_case),
 ):
     is_admin = claims.get("role") == Role.ADMIN.value and not has_supervisor_role(claims)
+    is_hr_admin = "HR_ADMIN" in claims.get("role_codes", [])
     supervisor_employee_id = approval_supervisor_scope(
         claims,
         is_admin=is_admin,
         detail="This account is not linked to a supervisor employee profile.",
     )
     try:
-        actor_employee_id = UUID(str(claims["employee_id"])) if is_admin and claims.get("employee_id") else None
+        actor_employee_id = (
+            UUID(str(claims["employee_id"]))
+            if (is_admin or is_hr_admin) and claims.get("employee_id")
+            else None
+        )
+        if is_hr_admin and actor_employee_id is None:
+            raise ValueError("HR Admin employee profile is missing.")
     except (TypeError, ValueError) as error:
         raise HTTPException(status_code=403, detail="Invalid employee profile in authentication token.") from error
     records = await use_case.execute(
         ListPendingOvertimeApplicationsInput(
-            supervisor_employee_id=supervisor_employee_id, actor_employee_id=actor_employee_id
+            supervisor_employee_id=supervisor_employee_id,
+            actor_employee_id=actor_employee_id,
+            hr_admin_ob_access=is_hr_admin,
         )
     )
     return ResponseEnvelope(status="success", data=[_application_schema(record) for record in records])
@@ -458,10 +468,11 @@ async def get_pending_overtime_applications(
 async def decide_overtime_application(
     application_id: UUID,
     payload: OvertimeApplicationDecisionSchema,
-    claims: dict = Depends(require_approval_permission("overtime.approve_team")),
+    claims: dict = Depends(require_approval_permission("overtime.approve_team", allow_hr_admin=True)),
     use_case: DecideOvertimeApplicationUseCase = Depends(get_decide_overtime_application_use_case),
 ):
     is_admin = claims.get("role") == Role.ADMIN.value and not has_supervisor_role(claims)
+    is_hr_admin = "HR_ADMIN" in claims.get("role_codes", [])
     try:
         actor_id = UUID(str(claims["sub"]))
         supervisor_employee_id = approval_supervisor_scope(
@@ -470,7 +481,7 @@ async def decide_overtime_application(
             detail="This account is not linked to a supervisor employee profile.",
         )
         actor_employee_id = UUID(str(claims["employee_id"])) if claims.get("employee_id") is not None else None
-        if not is_admin and actor_employee_id is None:
+        if (not is_admin or is_hr_admin) and actor_employee_id is None:
             raise ValueError("Supervisor employee id is missing.")
     except (KeyError, TypeError, ValueError) as error:
         raise HTTPException(
@@ -488,6 +499,7 @@ async def decide_overtime_application(
                 decision=payload.decision,
                 supervisor_approved_minutes=payload.supervisor_approved_minutes,
                 rejection_reason=payload.rejection_reason,
+                hr_admin_ob_access=is_hr_admin,
             )
         )
     return ResponseEnvelope(status="success", data=_application_schema(record))

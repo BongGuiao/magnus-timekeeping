@@ -195,15 +195,15 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     (roleCode) => roleCode.trim().toUpperCase() === 'SUPERVISOR',
   )
   const isAdmin = normalizeDashboardRole(localStorage.getItem('role')) === 'administrator'
+  const isHrAdminDashboard = role === 'administrator'
+    && roleCode === 'HR_ADMIN' && getAvailableRoleCodes().includes('HR_ADMIN')
   const canReviewTeamLeave = hasPermission('leave.approve_team')
   const canReviewTeamAttendance = hasPermission('attendance.read_team')
-  const canReviewTeamOvertime = hasPermission('overtime.approve_team')
+  const canReviewTeamOvertime = hasPermission('overtime.approve_team') || isHrAdminDashboard
   const canReviewTeamOfficialBusiness = hasPermission('official_business.approve_team')
   const canReadOrgAttendance = hasPermission('attendance.read_org')
   const canResolveAttendanceExceptions = role === 'administrator'
     && roleCode === 'HR_ADMIN' && canReadOrgAttendance
-  const isHrAdminDashboard = role === 'administrator'
-    && roleCode === 'HR_ADMIN' && getAvailableRoleCodes().includes('HR_ADMIN')
   const canReviewOfflineAttendance = isHrAdminDashboard || hasPermission('attendance.approve_corrections_team')
   const isSupervisorReturnDashboard = role === 'supervisor'
     && roleCode === 'SUPERVISOR' && getAvailableRoleCodes().includes('SUPERVISOR')

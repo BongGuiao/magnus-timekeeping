@@ -119,6 +119,7 @@ export default function OvertimeApplication({ employeeName, previewOnly = false,
   }
 
   function editApplication(application: Application) {
+    if (!application.attendance_record_id) return
     setAttendanceId(application.attendance_record_id)
     setEditingApplicationId(application.id)
     setType(application.overtime_type)
@@ -280,14 +281,17 @@ export default function OvertimeApplication({ employeeName, previewOnly = false,
             <table className="w-full min-w-[800px] text-left text-xs">
               <thead className="border-b border-slate-200 text-slate-500"><tr>{['Application', 'Date / interval', 'Type', 'Requested', 'Approved', 'Payable', 'Status', ''].map((heading) => <th key={heading} className="px-3 py-3">{heading}</th>)}</tr></thead>
               <tbody className="divide-y divide-slate-100">{applications.map((application) => <tr key={application.id}>
-                <td className="px-3 py-3 font-semibold text-slate-800">{application.application_no}</td>
+                <td className="px-3 py-3 font-semibold text-slate-800">
+                  {application.application_no}
+                  {application.official_business_request_id && <p className="mt-1 font-normal text-slate-500">Generated from approved official business</p>}
+                </td>
                 <td className="px-3 py-3 text-slate-600"><p>{application.attendance_date}</p><p className="mt-1">{formatTime(application.requested_start_at)} - {formatTime(application.requested_end_at)}</p></td>
                 <td className="px-3 py-3">{labels[application.overtime_type]}</td>
                 <td className="px-3 py-3">{application.requested_minutes} min</td>
                 <td className="px-3 py-3">{application.supervisor_approved_minutes === null ? '--' : `${application.supervisor_approved_minutes} min`}</td>
                 <td className="px-3 py-3">{application.final_payable_minutes === null ? '--' : `${application.final_payable_minutes} min`}</td>
                 <td className="px-3 py-3"><span className={`rounded-full px-2 py-1 font-semibold ${application.status === 'APPROVED' ? 'bg-emerald-50 text-emerald-700' : application.status === 'REJECTED' ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-700'}`}>{application.status}</span>{application.rejection_reason && <p className="mt-2 max-w-xs whitespace-pre-line text-rose-700">Rejection reason: {application.rejection_reason}</p>}</td>
-                <td className="px-3 py-3">{['PENDING', 'REJECTED'].includes(application.status) && !application.payroll_posted && entries.some((entry) => entry.attendanceId === application.attendance_record_id) && <button type="button" onClick={() => editApplication(application)} className="rounded-md border border-indigo-200 px-2.5 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-50">Edit</button>}</td>
+                <td className="px-3 py-3">{application.attendance_record_id && ['PENDING', 'REJECTED'].includes(application.status) && !application.payroll_posted && entries.some((entry) => entry.attendanceId === application.attendance_record_id) && <button type="button" onClick={() => editApplication(application)} className="rounded-md border border-indigo-200 px-2.5 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-50">Edit</button>}</td>
               </tr>)}</tbody>
             </table>
           </div>}

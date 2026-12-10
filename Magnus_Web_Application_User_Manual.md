@@ -116,9 +116,11 @@ The request covers the complete clock-in-to-clock-out interval without break ded
 
 1. Choose File Official Business on Dashboard. Enter the start and end, destination and purpose. Add client, job order, geofence or vehicle details if applicable.
 
-2. Check requested minutes, calculated from the period after the schedule template's auto-deduct unpaid meal break (60 minutes when configured), regardless of the filed period's duration. Credited minutes may be lower when other attendance already covers the shift. Choose Save as draft to finish later or Submit for approval to send it. Submit a saved draft from My Official Business Requests.
+2. Check requested minutes, calculated from the period after the schedule template's unpaid meal break, without requiring a break punch. If no unpaid meal rule is configured, the difference between the scheduled span and required minutes is deducted instead. The deduction applies regardless of the filed period's duration. Credited minutes may be lower when other attendance already covers the shift. Choose Save as draft to finish later or Submit for approval to send it. Submit a saved draft from My Official Business Requests.
 
-3. Track the request status. Overlapping draft, pending or approved requests are not allowed.
+3. If the scheduled template allows overtime, an OB request may extend up to 12 hours beyond the scheduled end. When approved OB minutes exceed the schedule's required minutes by at least 60 minutes (or the higher overtime minimum configured on the schedule template), the system creates a pending overtime application from that excess. The assigned overtime approver or HR Admin must review it before it is payable.
+
+4. Track the request status. Overlapping draft, pending or approved requests are not allowed.
 
 Deploy the backend and web changes together: older web versions submit elapsed minutes and may be rejected by the updated backend. Existing requests keep their saved minutes; when editing an older draft, use the calculated minutes if prompted.
 

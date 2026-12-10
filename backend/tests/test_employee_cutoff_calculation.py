@@ -21,6 +21,47 @@ from app.filemaintenance.payroll_cutoffs.domain.entities.employee_cutoff_result 
 
 
 class EmployeeCutoffCalculationTests(unittest.TestCase):
+    def test_approved_ob_excess_is_counted_as_overtime_separately_from_schedule_credit(self) -> None:
+        employee_id = uuid4()
+        timezone = ZoneInfo("Asia/Manila")
+        start = datetime(2026, 12, 14, 9, tzinfo=timezone)
+        end = datetime(2026, 12, 14, 20, tzinfo=timezone)
+        totals = calculate_employee_cutoff_totals(
+            employee_ids=[employee_id],
+            attendance=[],
+            leaves=[],
+            overtime=[
+                OvertimeFact(
+                    employee_id,
+                    date(2026, 12, 14),
+                    60,
+                    "REGULAR_OVERTIME",
+                    "REG",
+                    "REG",
+                )
+            ],
+            official_business=[
+                OfficialBusinessFact(employee_id, start, end, approved_minutes=540)
+            ],
+            exceptions=[],
+            period_start=date(2026, 12, 1),
+            period_end=date(2026, 12, 15),
+            scheduled_days=[
+                ScheduledDayFact(
+                    employee_id=employee_id,
+                    work_date=date(2026, 12, 14),
+                    expected_clock_in_at=start,
+                    expected_clock_out_at=datetime(2026, 12, 14, 18, tzinfo=timezone),
+                    scheduled_minutes=480,
+                    schedule_credited=True,
+                    meal_break_minutes=60,
+                )
+            ],
+        )[0]
+
+        self.assertEqual(totals.official_business_minutes, 480)
+        self.assertEqual(totals.ordinary_ot_minutes, 60)
+
     def test_payroll_lookup_includes_overnight_leave_by_work_date(self) -> None:
         employee_leave_id = uuid4()
         unrelated_id = uuid4()

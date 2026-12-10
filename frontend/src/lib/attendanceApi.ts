@@ -423,7 +423,8 @@ export async function fetchOvertimeAttendanceOptions(): Promise<{
 export interface OvertimeApplication {
   id: string
   application_no: string
-  attendance_record_id: string
+  attendance_record_id: string | null
+  official_business_request_id?: string | null
   employee_id: string
   employee_code: string
   employee_name: string

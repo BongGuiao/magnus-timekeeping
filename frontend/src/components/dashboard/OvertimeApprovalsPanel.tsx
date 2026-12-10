@@ -94,6 +94,7 @@ export default function OvertimeApprovalsPanel({
                     <td className="px-3 py-4">
                       <p className="font-semibold text-slate-700">{overtimeTypeLabel(request.overtime_type)}</p>
                       <p className="mt-1 text-xs text-slate-500">{request.application_no}</p>
+                      {request.official_business_request_id && <p className="mt-1 text-xs font-medium text-indigo-700">Generated from approved official business</p>}
                       <p className="mt-1 max-w-sm text-xs text-slate-600">{request.reason}</p>
                     </td>
                     <td className="px-3 py-4 text-xs text-slate-600">

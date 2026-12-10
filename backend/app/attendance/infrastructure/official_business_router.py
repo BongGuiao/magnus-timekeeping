@@ -8,12 +8,20 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import Date, bindparam, cast, exists, func, or_, select, text, true
 
-from app.attendance.application.use_case import resolve_schedule_day
+from app.attendance.application.clock import ph_today, utc_now
+from app.attendance.application.use_case import (
+    calculate_night_differential_minutes,
+    calculate_overtime_breakdown,
+    resolve_schedule_day,
+)
 from app.attendance.domain.worked_minutes import (
-    auto_deducted_meal_break_minutes,
+    official_business_meal_break_minutes,
     official_business_window_seconds,
 )
-from app.attendance.infrastructure.db_model import OfficialBusinessRequestModel
+from app.attendance.infrastructure.db_model import (
+    OfficialBusinessRequestModel,
+    OvertimeApplicationModel,
+)
 from app.audit.infrastructure.dependencies import get_audit_es_client
 from app.audit.service import log_entity_action
 from app.auth.domain.entities.user import Role
@@ -33,6 +41,7 @@ from app.filemaintenance.employees.infrastructure.db_model import (
     EmploymentAssignmentModel,
 )
 from app.filemaintenance.geofences.infrastructure.db_model import Geofence
+from app.filemaintenance.schedule.infrastructure.db_model import ScheduleTemplateModel
 from app.filemaintenance.payroll_cutoffs.application.deadline_policy import (
     CutoffDeadlineError,
     require_attendance_open,
@@ -42,6 +51,7 @@ router = APIRouter(prefix="/attendance/official-business", tags=["Official Busin
 
 MANILA = ZoneInfo("Asia/Manila")
 MAX_REQUEST_DURATION = timedelta(days=31)
+MINIMUM_OB_OVERTIME_MINUTES = 60
 BLOCKING_STATUSES = ("DRAFT", "PENDING", "APPROVED")
 
 
@@ -276,7 +286,7 @@ async def _validate_within_schedule(
     end_at: datetime,
 ) -> int:
     """Official business may only be filed inside the employee's scheduled shift(s)."""
-    windows: list[tuple[datetime, datetime, int]] = []
+    windows: list[tuple[datetime, datetime, int, bool]] = []
     # Start a day early so an overnight shift from the previous date is included.
     day = _local_date(start_at) - timedelta(days=1)
     last_day = _local_date(end_at)
@@ -284,19 +294,33 @@ async def _validate_within_schedule(
         schedule = await resolve_schedule_day(session, employee_id, day)
         if (
             schedule.work_type == "REG"
+            and schedule.schedule_template_id is not None
             and schedule.expected_clock_in_at is not None
             and schedule.expected_clock_out_at is not None
             and schedule.expected_clock_out_at > schedule.expected_clock_in_at
         ):
+            template = await session.get(ScheduleTemplateModel, schedule.schedule_template_id)
+            if template is None:
+                raise RuntimeError("The employee's assigned schedule template could not be loaded.")
+            break_rules = (schedule.schedule_context or {}).get("break_rules", [])
+            meal_rules = [
+                rule for rule in break_rules
+                if rule.get("break_slot") == "MEAL_BREAK" and rule.get("segment_type") == "UNPAID_BREAK"
+            ]
             windows.append((
                 schedule.expected_clock_in_at,
                 schedule.expected_clock_out_at,
-                auto_deducted_meal_break_minutes((schedule.schedule_context or {}).get("break_rules", [])),
+                official_business_meal_break_minutes(
+                    schedule.expected_clock_in_at, schedule.expected_clock_out_at,
+                    template.required_minutes,
+                    sum(rule["break_minutes"] for rule in meal_rules) if meal_rules else None,
+                ),
+                template.ot_eligible,
             ))
         day += timedelta(days=1)
 
     covered_until = start_at
-    for window_start, window_end, _ in sorted(windows):
+    for window_start, window_end, _, _ in sorted(windows):
         if window_start > covered_until:
             break
         covered_until = max(covered_until, window_end)
@@ -305,9 +329,18 @@ async def _validate_within_schedule(
                 int(official_business_window_seconds(
                     max(start_at, shift_start), min(end_at, shift_end), meal_minutes,
                 ) // 60)
-                for shift_start, shift_end, meal_minutes in windows
+                for shift_start, shift_end, meal_minutes, _ in windows
                 if shift_start < end_at and shift_end > start_at
             )
+
+    for shift_start, shift_end, meal_minutes, ot_eligible in windows:
+        if (
+            ot_eligible
+            and shift_start <= start_at < shift_end
+            and end_at > shift_end
+            and end_at <= shift_end + timedelta(hours=12)
+        ):
+            return int(official_business_window_seconds(start_at, end_at, meal_minutes) // 60)
 
     relevant = [
         window
@@ -318,7 +351,7 @@ async def _validate_within_schedule(
     if relevant:
         shifts = ", ".join(
             f"{start.astimezone(MANILA):%b %d %I:%M %p} - {end.astimezone(MANILA):%b %d %I:%M %p}"
-            for start, end, _ in relevant
+            for start, end, _, _ in relevant
         )
         detail = (
             "Official business must be within your scheduled shift. "
@@ -327,6 +360,117 @@ async def _validate_within_schedule(
     else:
         detail = "Official business must be within your scheduled shift. No working schedule covers this period."
     raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=detail)
+
+
+async def _create_ob_overtime_applications(
+    session,
+    request: OfficialBusinessRequestModel,
+    actor_id: UUID,
+) -> list[OvertimeApplicationModel]:
+    if request.status != "APPROVED" or not request.approved_minutes:
+        return []
+
+    start_date = _local_date(request.start_at)
+    schedule = None
+    for work_date in (start_date - timedelta(days=1), start_date):
+        candidate = await resolve_schedule_day(session, request.employee_id, work_date)
+        if (
+            candidate.work_type == "REG"
+            and candidate.schedule_template_id is not None
+            and candidate.expected_clock_in_at is not None
+            and candidate.expected_clock_out_at is not None
+            and candidate.expected_clock_in_at <= request.start_at < candidate.expected_clock_out_at
+        ):
+            schedule = candidate
+            break
+    if (
+        schedule is None
+        or schedule.schedule_template_id is None
+        or schedule.expected_clock_in_at is None
+        or schedule.expected_clock_out_at is None
+        or request.end_at <= schedule.expected_clock_out_at
+        or request.end_at > schedule.expected_clock_out_at + timedelta(hours=12)
+    ):
+        return []
+
+    template = await session.get(ScheduleTemplateModel, schedule.schedule_template_id)
+    if template is None:
+        raise RuntimeError("The employee's assigned schedule template could not be loaded.")
+    if not template.ot_eligible:
+        return []
+
+    excess_minutes = max(request.approved_minutes - max(template.required_minutes, 0), 0)
+    regular_minutes, night_minutes, potential_minutes = calculate_overtime_breakdown(
+        expected_clock_in_at=schedule.expected_clock_in_at,
+        expected_clock_out_at=schedule.expected_clock_out_at,
+        actual_clock_in_at=request.start_at,
+        actual_clock_out_at=request.end_at,
+        ot_eligible=True,
+        minimum_ot_minutes=0,
+    )
+    excess_minutes = min(excess_minutes, potential_minutes)
+    minimum_ot_minutes = max(
+        MINIMUM_OB_OVERTIME_MINUTES, max(template.minimum_ot_minutes, 0)
+    )
+    if excess_minutes < minimum_ot_minutes:
+        return []
+
+    overtime_end = schedule.expected_clock_out_at + timedelta(minutes=excess_minutes)
+    approved_night_minutes = min(
+        excess_minutes,
+        calculate_night_differential_minutes(
+            actual_clock_in_at=schedule.expected_clock_out_at,
+            actual_clock_out_at=overtime_end,
+        ),
+    )
+    approved_regular_minutes = excess_minutes - approved_night_minutes
+    application_types = (
+        ("REGULAR_OVERTIME", approved_regular_minutes, regular_minutes),
+        ("NIGHT_DIFFERENTIAL_OVERTIME", approved_night_minutes, night_minutes),
+    )
+    created: list[OvertimeApplicationModel] = []
+    for overtime_type, minutes, potential in application_types:
+        if minutes <= 0:
+            continue
+        application = OvertimeApplicationModel(
+            application_no=f"OT-{_local_date(schedule.expected_clock_in_at):%Y%m%d}-{uuid4().hex[:12].upper()}",
+            employee_id=request.employee_id,
+            attendance_record_id=None,
+            official_business_request_id=request.id,
+            attendance_date=_local_date(schedule.expected_clock_in_at),
+            requested_start_at=schedule.expected_clock_out_at,
+            requested_end_at=request.end_at,
+            potential_ot_minutes=min(potential, excess_minutes),
+            requested_minutes=minutes,
+            system_validated_minutes=minutes,
+            overtime_type=overtime_type,
+            reason=f"Excess approved official business time from {request.request_no}.",
+            work_accomplished=request.purpose,
+            validation_status="VALID",
+            status="PENDING",
+            created_by=actor_id,
+            updated_by=actor_id,
+        )
+        session.add(application)
+        await session.flush()
+        try:
+            await assign_org_approval(
+                session,
+                resource_type="overtime_application",
+                resource_id=application.id,
+                employee_id=request.employee_id,
+                assigned_by=actor_id,
+                on_date=ph_today(utc_now()),
+                permission_code="overtime.approve_team",
+                hold_unresolved=True,
+            )
+        except ApprovalRoutingError as error:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Could not assign the generated overtime for official business: {error}",
+            ) from error
+        created.append(application)
+    return created
 
 
 async def _validate_request(
@@ -924,6 +1068,11 @@ async def decide_official_business_request(
         request.approved_minutes = payload.approved_minutes
         request.updated_by = actor_id
         request.row_version += 1
+        generated_overtime = (
+            await _create_ob_overtime_applications(session, request, actor_id)
+            if request.status == "APPROVED"
+            else []
+        )
         result = await _refresh_output(session, request, employee)
 
     await log_entity_action(
@@ -932,6 +1081,13 @@ async def decide_official_business_request(
         action=payload.decision,
         resource="official_business_request",
         resource_id=str(request_id),
-        after={"status": result.status, "approved_minutes": result.approved_minutes, "rejection_reason": result.rejection_reason},
+        after={
+            "status": result.status,
+            "approved_minutes": result.approved_minutes,
+            "rejection_reason": result.rejection_reason,
+            "generated_overtime_application_ids": [
+                str(application.id) for application in generated_overtime
+            ],
+        },
     )
     return ResponseEnvelope(status="success", data=result)

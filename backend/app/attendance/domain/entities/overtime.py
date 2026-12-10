@@ -89,7 +89,7 @@ class OvertimeAttendance:
 class OvertimeApplication:
     application_no: str
     employee_id: UUID
-    attendance_record_id: UUID
+    attendance_record_id: Optional[UUID]
     attendance_date: date
     requested_start_at: datetime
     requested_end_at: datetime
@@ -108,6 +108,7 @@ class OvertimeApplication:
     created_by: Optional[UUID] = None
     updated_by: Optional[UUID] = None
     approved_by_id: Optional[UUID] = None
+    official_business_request_id: Optional[UUID] = None
     row_version: int = 1
     id: Optional[UUID] = None
 
@@ -117,5 +118,6 @@ class OvertimeApplicationRecord:
     """An application together with the attendance and employee it belongs to."""
 
     application: OvertimeApplication
-    attendance: OvertimeAttendance
+    attendance: Optional[OvertimeAttendance]
     employee: AttendanceEmployee
+    official_business_approved: bool = False

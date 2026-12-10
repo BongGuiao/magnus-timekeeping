@@ -82,3 +82,20 @@ class PermissionDependencyTests(unittest.IsolatedAsyncioTestCase):
         result = await require_approval_permission("schedule.approve")(claims, authorization)
         self.assertEqual(result["role"], "admin")
         self.assertIsNone(result["employee_id"])
+
+    async def test_hr_admin_has_only_explicitly_granted_approval_access(self):
+        employee_id = uuid4()
+        claims = {"sub": str(uuid4()), "employee_id": str(employee_id)}
+        authorization = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(
+            permission_codes=[], role_codes=["HR_ADMIN"], employee_id=employee_id,
+        )))
+
+        with self.assertRaises(HTTPException):
+            await require_approval_permission("overtime.approve_team")(claims, authorization)
+
+        result = await require_approval_permission(
+            "overtime.approve_team", allow_hr_admin=True
+        )(claims, authorization)
+
+        self.assertEqual(result["role"], "admin")
+        self.assertEqual(result["role_codes"], ["HR_ADMIN"])

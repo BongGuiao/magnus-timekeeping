@@ -93,14 +93,18 @@ class OvertimeRepository(Protocol):
     async def list_applications_for_user(self, user_id: UUID) -> list[OvertimeApplicationRecord]: ...
 
     async def list_pending_applications(
-        self, supervisor_employee_id: Optional[UUID], actor_employee_id: Optional[UUID] = None
+        self,
+        supervisor_employee_id: Optional[UUID],
+        actor_employee_id: Optional[UUID] = None,
+        hr_admin_ob_access: bool = False,
     ) -> list[OvertimeApplicationRecord]:
-        """Pending applications; scoped to a supervisor's team unless the id is None."""
+        """Pending applications scoped to a reviewer or HR-admin OB access."""
         ...
 
     async def lock_pending_application(
         self, application_id: UUID, supervisor_employee_id: Optional[UUID],
         actor_employee_id: Optional[UUID] = None,
+        hr_admin_ob_access: bool = False,
     ) -> Optional[OvertimeApplicationRecord]: ...
 
 

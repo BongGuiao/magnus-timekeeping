@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -23,6 +23,7 @@ from app.attendance.infrastructure.official_business_router import (
     _reviewer,
     _validate_request,
     _validate_within_schedule,
+    _create_ob_overtime_applications,
     submit_official_business_request,
     update_official_business_request,
 )
@@ -122,12 +123,15 @@ class OfficialBusinessDurationTests(unittest.IsolatedAsyncioTestCase):
         shift = SimpleNamespace(
             work_type="REG", expected_clock_in_at=start,
             expected_clock_out_at=start + timedelta(hours=9),
+            schedule_template_id=uuid4(),
             schedule_context={"break_rules": [{
                 "break_slot": "MEAL_BREAK", "segment_type": "UNPAID_BREAK",
                 "auto_deduct": True, "break_minutes": 60,
             }]},
         )
         rest = SimpleNamespace(work_type="REST")
+        session = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(required_minutes=480)))
+        session.get.return_value.ot_eligible = True
 
         async def resolve(_session, _employee, day):
             return shift if day == start.date() else rest
@@ -136,11 +140,127 @@ class OfficialBusinessDurationTests(unittest.IsolatedAsyncioTestCase):
             "app.attendance.infrastructure.official_business_router.resolve_schedule_day",
             new=AsyncMock(side_effect=resolve),
         ):
-            self.assertEqual(await _validate_within_schedule(None, EMPLOYEE_ID, start, start + timedelta(hours=9)), 480)
-            self.assertEqual(await _validate_within_schedule(None, EMPLOYEE_ID, start, start + timedelta(hours=2)), 60)
-            self.assertEqual(await _validate_within_schedule(None, EMPLOYEE_ID, start, start + timedelta(minutes=30)), 0)
+            self.assertEqual(await _validate_within_schedule(session, EMPLOYEE_ID, start, start + timedelta(hours=9)), 480)
+            self.assertEqual(await _validate_within_schedule(session, EMPLOYEE_ID, start, start + timedelta(hours=2)), 60)
+            self.assertEqual(await _validate_within_schedule(session, EMPLOYEE_ID, start, start + timedelta(hours=11)), 600)
+            session.get.return_value.ot_eligible = False
             with self.assertRaises(HTTPException):
-                await _validate_within_schedule(None, EMPLOYEE_ID, start - timedelta(hours=1), start + timedelta(hours=2))
+                await _validate_within_schedule(session, EMPLOYEE_ID, start, start + timedelta(hours=11))
+            session.get.return_value.ot_eligible = True
+            self.assertEqual(await _validate_within_schedule(session, EMPLOYEE_ID, start, start + timedelta(minutes=30)), 0)
+            shift.schedule_context = {"break_rules": []}
+            self.assertEqual(await _validate_within_schedule(session, EMPLOYEE_ID, start, start + timedelta(hours=9)), 480)
+            self.assertEqual(await _validate_within_schedule(session, EMPLOYEE_ID, start, start + timedelta(hours=2)), 60)
+            shift.schedule_context = {"break_rules": [{
+                "break_slot": "MEAL_BREAK", "segment_type": "UNPAID_BREAK",
+                "auto_deduct": False, "break_minutes": 60,
+            }]}
+            self.assertEqual(await _validate_within_schedule(session, EMPLOYEE_ID, start, start + timedelta(hours=9)), 480)
+            with self.assertRaises(HTTPException):
+                await _validate_within_schedule(session, EMPLOYEE_ID, start - timedelta(hours=1), start + timedelta(hours=2))
+            shift.schedule_template_id = None
+            with self.assertRaises(HTTPException):
+                await _validate_within_schedule(session, EMPLOYEE_ID, start, start + timedelta(hours=9))
+
+    async def test_approved_ob_excess_creates_pending_overtime_for_normal_review(self):
+        start = datetime(2026, 10, 20, 9, tzinfo=MANILA)
+        end = start + timedelta(hours=11)
+        schedule = SimpleNamespace(
+            work_type="REG",
+            schedule_template_id=uuid4(),
+            expected_clock_in_at=start,
+            expected_clock_out_at=start + timedelta(hours=9),
+        )
+        template = SimpleNamespace(
+            required_minutes=480,
+            ot_eligible=True,
+            minimum_ot_minutes=30,
+        )
+        request = SimpleNamespace(
+            id=uuid4(),
+            employee_id=EMPLOYEE_ID,
+            request_no="OB-20261020-TEST",
+            status="APPROVED",
+            approved_minutes=540,
+            start_at=start,
+            end_at=end,
+            purpose="Client visit",
+            created_by=uuid4(),
+        )
+        applications = []
+
+        class FakeSession:
+            async def get(self, *_args):
+                return template
+
+            def add(self, application):
+                application.id = uuid4()
+                applications.append(application)
+
+            async def flush(self):
+                return None
+
+        session = FakeSession()
+        with patch(
+            "app.attendance.infrastructure.official_business_router.resolve_schedule_day",
+            new=AsyncMock(return_value=schedule),
+        ), patch(
+            "app.attendance.infrastructure.official_business_router.assign_org_approval",
+            new=AsyncMock(),
+        ) as assign_approval:
+            created = await _create_ob_overtime_applications(session, request, uuid4())
+
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0].overtime_type, "REGULAR_OVERTIME")
+        self.assertEqual(created[0].requested_minutes, 60)
+        self.assertEqual(created[0].attendance_record_id, None)
+        self.assertEqual(created[0].official_business_request_id, request.id)
+        self.assertEqual(created[0].status, "PENDING")
+        assign_approval.assert_awaited_once()
+
+    async def test_ob_overtime_requires_at_least_60_minutes(self):
+        start = datetime(2026, 10, 20, 9, tzinfo=MANILA)
+        schedule = SimpleNamespace(
+            work_type="REG",
+            schedule_template_id=uuid4(),
+            expected_clock_in_at=start,
+            expected_clock_out_at=start + timedelta(hours=9),
+        )
+        template = SimpleNamespace(required_minutes=480, ot_eligible=True, minimum_ot_minutes=30)
+        request = SimpleNamespace(
+            id=uuid4(), employee_id=EMPLOYEE_ID, request_no="OB-TEST", status="APPROVED",
+            approved_minutes=539, start_at=start, end_at=start + timedelta(hours=11),
+            purpose="Client visit", created_by=uuid4(),
+        )
+        session = SimpleNamespace(get=AsyncMock(return_value=template), add=MagicMock(), flush=AsyncMock())
+        with patch(
+            "app.attendance.infrastructure.official_business_router.resolve_schedule_day",
+            new=AsyncMock(return_value=schedule),
+        ):
+            created = await _create_ob_overtime_applications(session, request, uuid4())
+        self.assertEqual(created, [])
+
+    async def test_ob_overtime_keeps_a_higher_schedule_minimum(self):
+        start = datetime(2026, 10, 20, 9, tzinfo=MANILA)
+        schedule = SimpleNamespace(
+            work_type="REG",
+            schedule_template_id=uuid4(),
+            expected_clock_in_at=start,
+            expected_clock_out_at=start + timedelta(hours=9),
+        )
+        template = SimpleNamespace(required_minutes=480, ot_eligible=True, minimum_ot_minutes=90)
+        request = SimpleNamespace(
+            id=uuid4(), employee_id=EMPLOYEE_ID, request_no="OB-TEST", status="APPROVED",
+            approved_minutes=540, start_at=start, end_at=start + timedelta(hours=11),
+            purpose="Client visit", created_by=uuid4(),
+        )
+        session = SimpleNamespace(get=AsyncMock(return_value=template), add=MagicMock(), flush=AsyncMock())
+        with patch(
+            "app.attendance.infrastructure.official_business_router.resolve_schedule_day",
+            new=AsyncMock(return_value=schedule),
+        ):
+            created = await _create_ob_overtime_applications(session, request, uuid4())
+        self.assertEqual(created, [])
 
     async def test_validation_defaults_and_limits_minutes_but_preserves_legacy_drafts(self):
         session = SimpleNamespace(

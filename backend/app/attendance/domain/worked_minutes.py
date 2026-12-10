@@ -30,6 +30,20 @@ def auto_deducted_meal_break_minutes(break_rules: list[dict[str, Any]]) -> int:
     )
 
 
+def official_business_meal_break_minutes(
+    scheduled_start: datetime | None,
+    scheduled_end: datetime | None,
+    required_minutes: int | None,
+    configured_minutes: int | None,
+) -> int:
+    if configured_minutes is not None:
+        return max(configured_minutes, 0)
+    if required_minutes is None or scheduled_start is None or scheduled_end is None:
+        return 0
+    scheduled_minutes = int((scheduled_end - scheduled_start).total_seconds() // 60)
+    return max(0, scheduled_minutes - max(required_minutes, 0))
+
+
 def requires_scheduled_work(work_type: str, day_type: str) -> bool:
     return (
         work_type.upper() != "REST"
@@ -126,8 +140,7 @@ def allocate_official_business_minutes(
     Credit per shift is capped at the shift's remaining required minutes, so
     worked time plus official business never exceeds the schedule. Pass the same
     ``used_minutes`` mapping across requests to share each shift's capacity.
-    Configured auto-deduct meal breaks follow the schedule template regardless
-    of the OB period's duration.
+    Scheduled meal deductions apply regardless of the OB period's duration.
     """
     used = used_minutes if used_minutes is not None else {}
     shift_windows: list[tuple[ShiftCoverage, datetime, datetime, int]] = []

@@ -1072,7 +1072,12 @@ class OrgUnitApprovalDatabaseTests(unittest.IsolatedAsyncioTestCase):
             start_at=start, end_at=start + timedelta(hours=2), destination="Synthetic",
             purpose="Synthetic visit", submit=True,
         )
-        with patch.object(official_business_router, "_validate_request", new=AsyncMock()), patch.object(
+        async def validate_request(_session, _employee_id, request_payload, **_kwargs):
+            request_payload.requested_minutes = 120
+
+        with patch.object(
+            official_business_router, "_validate_request", new=AsyncMock(side_effect=validate_request)
+        ), patch.object(
             official_business_router, "require_attendance_open", new=AsyncMock()
         ), patch.object(official_business_router, "log_entity_action", new=AsyncMock()):
             created = (await official_business_router.create_official_business_request(

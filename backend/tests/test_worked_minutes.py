@@ -9,6 +9,7 @@ from app.attendance.application.use_case import (
 from app.attendance.domain.worked_minutes import (
     ShiftCoverage,
     allocate_official_business_minutes,
+    official_business_meal_break_minutes,
     net_worked_minutes,
     requires_scheduled_work,
     scheduled_work_minutes,
@@ -17,6 +18,14 @@ from app.attendance.domain.entities.attendance import AttendanceEntity
 
 
 class WorkedMinutesTests(unittest.TestCase):
+    def test_official_business_falls_back_to_schedule_difference_only_without_a_meal_rule(self) -> None:
+        start = datetime(2026, 12, 23, 9, tzinfo=timezone(timedelta(hours=8)))
+        end = start + timedelta(hours=9)
+        self.assertEqual(official_business_meal_break_minutes(start, end, 480, None), 60)
+        self.assertEqual(official_business_meal_break_minutes(start, end, 480, 30), 30)
+        self.assertEqual(official_business_meal_break_minutes(start, end, 480, 0), 0)
+        self.assertEqual(official_business_meal_break_minutes(start, end, None, None), 0)
+
     def test_official_business_allocation_deducts_meal_without_consuming_request_budget(self) -> None:
         shift_start = datetime(2026, 12, 23, 9, tzinfo=timezone(timedelta(hours=8)))
         shift_end = datetime(2026, 12, 23, 18, tzinfo=timezone(timedelta(hours=8)))

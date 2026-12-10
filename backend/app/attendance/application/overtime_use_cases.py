@@ -861,6 +861,8 @@ class UpdateOvertimeApplicationUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApp
             if record is None:
                 raise RecordNotFoundError("Overtime application was not found for your account.")
             application, attendance, employee = record.application, record.attendance, record.employee
+            if attendance is None:
+                raise ConflictError("Overtime generated from approved official business cannot be edited.")
             if attendance.is_locked:
                 raise ConflictError("Locked attendance cannot be changed.")
             if application.status == "APPROVED" or application.payroll_posted:
@@ -969,10 +971,11 @@ class ListMyOvertimeApplicationsUseCase(_OvertimeUseCase, BaseUseCase[list[Overt
 
 @dataclass
 class ListPendingOvertimeApplicationsInput:
-    """supervisor_employee_id is None for administrators, who see every pending application."""
+    """Pending list scope for an assigned reviewer or explicitly flagged HR admin."""
 
     supervisor_employee_id: Optional[UUID]
     actor_employee_id: Optional[UUID] = None
+    hr_admin_ob_access: bool = False
 
 
 class ListPendingOvertimeApplicationsUseCase(
@@ -983,7 +986,7 @@ class ListPendingOvertimeApplicationsUseCase(
     ) -> list[OvertimeApplicationRecord]:
         async with self._uow as uow:
             return await uow.overtime.list_pending_applications(
-                data.supervisor_employee_id, data.actor_employee_id
+                data.supervisor_employee_id, data.actor_employee_id, data.hr_admin_ob_access
             )
 
 
@@ -996,6 +999,7 @@ class DecideOvertimeApplicationInput:
     decision: str
     supervisor_approved_minutes: int
     rejection_reason: str | None = None
+    hr_admin_ob_access: bool = False
 
 
 class DecideOvertimeApplicationUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApplicationRecord]):
@@ -1018,30 +1022,46 @@ class DecideOvertimeApplicationUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApp
         supervisor_scope = None if data.is_admin else data.actor_employee_id
         async with self._uow as uow:
             record = await uow.overtime.lock_pending_application(
-                data.application_id, supervisor_scope, data.actor_employee_id
+                data.application_id,
+                supervisor_scope,
+                data.actor_employee_id,
+                data.hr_admin_ob_access,
             )
             if record is None:
                 raise RecordNotFoundError(
                     "Pending overtime application was not found for your assigned employees."
                 )
             application, attendance, employee = record.application, record.attendance, record.employee
-            if attendance.is_locked:
+            if attendance is None:
+                if (
+                    application.official_business_request_id is None
+                    or not record.official_business_approved
+                ):
+                    raise ConflictError("The overtime source is no longer available or approved.")
+                work_date = application.attendance_date
+            else:
+                work_date = attendance.work_date
+            if attendance is not None and attendance.is_locked:
                 raise ConflictError("Locked attendance cannot be approved.")
             cutoff = await uow.overtime.get_cutoff_for_employee_on_date(
                 employee.id,
-                attendance.work_date,
+                work_date,
                 lock_for_update=True,
             )
             if application.overtime_type == "REST_DAY_WORK":
-                cutoff = rules.validate_cutoff(cutoff, attendance.work_date)
+                cutoff = rules.validate_cutoff(cutoff, work_date)
                 if cutoff.export_batch_id is not None:
                     raise ConflictError("Rest-day work cannot be approved for an exported payroll cutoff.")
+            elif attendance is None:
+                cutoff = rules.validate_cutoff(cutoff, work_date)
             try:
                 require_cutoff_open(cutoff, self._clock())
             except CutoffDeadlineError as error:
                 raise ConflictError(str(error)) from error
             approved_minutes = data.supervisor_approved_minutes
             if application.overtime_type == "REST_DAY_WORK":
+                if attendance is None:
+                    raise ConflictError("Rest-day work must be linked to attendance.")
                 available = rules.calculated_minutes(attendance, application.overtime_type)
                 rules.resolve_requested_period(
                     attendance, application.overtime_type,
@@ -1062,12 +1082,13 @@ class DecideOvertimeApplicationUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApp
             application.row_version += 1
             await uow.overtime.save_application(application)
 
-            _apply_application_totals(
-                attendance, list(await uow.overtime.list_applications_for_attendance(attendance.id))
-            )
-            attendance.overtime_approved_by_id = data.actor_id
-            attendance.overtime_approved_at = self._clock()
-            await uow.overtime.save_attendance(attendance)
+            if attendance is not None:
+                _apply_application_totals(
+                    attendance, list(await uow.overtime.list_applications_for_attendance(attendance.id))
+                )
+                attendance.overtime_approved_by_id = data.actor_id
+                attendance.overtime_approved_at = self._clock()
+                await uow.overtime.save_attendance(attendance)
             employee_user_id = await uow.overtime.get_user_id_for_employee(employee.id)
 
         if employee_user_id is not None:
@@ -1112,27 +1133,41 @@ class ReturnOvertimeApprovalUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApplic
             if record is None:
                 raise RecordNotFoundError("Approved overtime application was not found.")
             application, attendance, employee = record.application, record.attendance, record.employee
+            if attendance is None and (
+                application.official_business_request_id is None
+                or not record.official_business_approved
+            ):
+                raise ConflictError("The overtime source is no longer available or approved.")
             if employee.id == data.actor_employee_id:
                 raise PermissionDeniedError("You cannot return your own overtime application.")
             if data.original_approver_only and application.approved_by_id != data.actor_id:
                 raise PermissionDeniedError("You can only return overtime applications you personally approved.")
-            if application.payroll_posted or attendance.is_locked or attendance.record_status != "VALID":
-                raise ConflictError("Posted or locked overtime attendance cannot be returned.")
+            if application.payroll_posted or (
+                attendance is not None
+                and (attendance.is_locked or attendance.record_status != "VALID")
+            ):
+                raise ConflictError("Posted or locked overtime cannot be returned.")
+            work_date = attendance.work_date if attendance is not None else application.attendance_date
             cutoff = rules.validate_cutoff(await uow.overtime.get_cutoff_for_employee_on_date(
-                employee.id, attendance.work_date, lock_for_update=True,
-            ), attendance.work_date)
+                employee.id, work_date, lock_for_update=True,
+            ), work_date)
             if cutoff.export_batch_id is not None:
                 raise ConflictError("Overtime for an exported payroll cutoff cannot be returned.")
             try:
                 require_cutoff_open(cutoff, self._clock())
             except CutoffDeadlineError as error:
                 raise ConflictError(str(error)) from error
-            if await uow.overtime.has_open_application(attendance.id, application.overtime_type, application.id):
-                raise ConflictError("Another open application exists for this overtime type.")
-            if application.overtime_type == "REST_DAY_WORK" and await uow.overtime.has_open_rest_day_application(
-                employee.id, attendance.work_date, application.id
+            if attendance is not None and await uow.overtime.has_open_application(
+                attendance.id, application.overtime_type, application.id
             ):
-                raise ConflictError("Another open rest-day work application exists for this date.")
+                raise ConflictError("Another open application exists for this overtime type.")
+            if application.overtime_type == "REST_DAY_WORK":
+                if attendance is None:
+                    raise ConflictError("Rest-day work must be linked to attendance.")
+                if await uow.overtime.has_open_rest_day_application(
+                    employee.id, attendance.work_date, application.id
+                ):
+                    raise ConflictError("Another open rest-day work application exists for this date.")
             await uow.overtime.assign_return_approver(data.application_id, employee.id, data.actor_id, self._today())
             await uow.overtime.record_approval_return(application, data.actor_id, reason)
             application.status = "PENDING"
@@ -1142,12 +1177,13 @@ class ReturnOvertimeApprovalUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApplic
             application.updated_by = data.actor_id
             application.row_version += 1
             await uow.overtime.save_application(application)
-            applications = list(await uow.overtime.list_applications_for_attendance(attendance.id))
-            _apply_application_totals(attendance, applications)
-            # Attendance stores only one approval identity for all overtime types.
-            attendance.overtime_approved_by_id = None
-            attendance.overtime_approved_at = None
-            await uow.overtime.save_attendance(attendance)
+            if attendance is not None:
+                applications = list(await uow.overtime.list_applications_for_attendance(attendance.id))
+                _apply_application_totals(attendance, applications)
+                # Attendance stores only one approval identity for all overtime types.
+                attendance.overtime_approved_by_id = None
+                attendance.overtime_approved_at = None
+                await uow.overtime.save_attendance(attendance)
             employee_user_id = await uow.overtime.get_user_id_for_employee(employee.id)
         if employee_user_id is not None:
             self._refresher.request_refresh(employee_user_id)

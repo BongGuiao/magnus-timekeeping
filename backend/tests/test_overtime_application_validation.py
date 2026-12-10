@@ -90,6 +90,26 @@ class SupervisorOvertimeScopeTests(unittest.IsolatedAsyncioTestCase):
             ListPendingOvertimeApplicationsInput(supervisor_employee_id=supervisor_id),
         )
 
+    async def test_hr_admin_lists_ob_overtime_across_the_organization(self):
+        employee_id = uuid4()
+        use_case = MagicMock(execute=AsyncMock(return_value=[]))
+        await get_pending_overtime_applications(
+            claims={
+                "role": "admin",
+                "role_codes": ["HR_ADMIN"],
+                "employee_id": str(employee_id),
+            },
+            use_case=use_case,
+        )
+        self.assertEqual(
+            use_case.execute.await_args.args[0],
+            ListPendingOvertimeApplicationsInput(
+                supervisor_employee_id=None,
+                actor_employee_id=employee_id,
+                hr_admin_ob_access=True,
+            ),
+        )
+
     async def test_admin_with_supervisor_role_decision_uses_team_scope(self):
         supervisor_id = uuid4()
         use_case = MagicMock(execute=AsyncMock(side_effect=RuntimeError("reached use case")))
@@ -108,6 +128,27 @@ class SupervisorOvertimeScopeTests(unittest.IsolatedAsyncioTestCase):
         decision = use_case.execute.await_args.args[0]
         self.assertFalse(decision.is_admin)
         self.assertEqual(decision.actor_employee_id, supervisor_id)
+        self.assertTrue(decision.hr_admin_ob_access)
+
+    async def test_hr_admin_can_decide_ob_overtime_without_team_assignment(self):
+        employee_id = uuid4()
+        use_case = MagicMock(execute=AsyncMock(side_effect=RuntimeError("reached use case")))
+        with self.assertRaisesRegex(RuntimeError, "reached use case"):
+            await decide_overtime_application(
+                uuid4(),
+                OvertimeApplicationDecisionSchema(decision="APPROVED", supervisor_approved_minutes=60),
+                claims={
+                    "sub": str(uuid4()),
+                    "role": "admin",
+                    "role_codes": ["HR_ADMIN"],
+                    "employee_id": str(employee_id),
+                },
+                use_case=use_case,
+            )
+        decision = use_case.execute.await_args.args[0]
+        self.assertTrue(decision.is_admin)
+        self.assertTrue(decision.hr_admin_ob_access)
+        self.assertEqual(decision.actor_employee_id, employee_id)
 
 
 def make_attendance(**changes) -> OvertimeAttendance:
@@ -230,11 +271,16 @@ class FakeOvertimeRepository:
     async def list_applications_for_user(self, user_id):
         return []
 
-    async def list_pending_applications(self, supervisor_employee_id, actor_employee_id=None):
+    async def list_pending_applications(
+        self, supervisor_employee_id, actor_employee_id=None, hr_admin_ob_access=False
+    ):
         return []
 
-    async def lock_pending_application(self, application_id, supervisor_employee_id, actor_employee_id=None):
+    async def lock_pending_application(
+        self, application_id, supervisor_employee_id, actor_employee_id=None, hr_admin_ob_access=False
+    ):
         self.supervisor_scope = supervisor_employee_id
+        self.hr_admin_ob_access = hr_admin_ob_access
         return self.pending_record
 
 
@@ -641,6 +687,23 @@ class DecideOvertimeApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.repository.saved_application, self.application)
         self.refresher.request_refresh.assert_called_once_with(self.repository.employee_user_id)
         self.assertEqual(self.audit.record.await_args.kwargs["action"], "APPROVED")
+
+    async def test_ob_backed_overtime_uses_normal_approval_without_attendance(self):
+        self.application.attendance_record_id = None
+        self.application.official_business_request_id = uuid4()
+        self.repository.cutoff = OvertimeCutoff(
+            "OCT-1", date(2026, 10, 1), date(2026, 10, 15),
+        )
+        self.repository.pending_record = OvertimeApplicationRecord(
+            self.application, None, self.employee, official_business_approved=True,
+        )
+
+        record = await self.decide(minutes=45)
+
+        self.assertEqual(record.application.status, "APPROVED")
+        self.assertEqual(record.application.final_payable_minutes, 45)
+        self.assertIsNone(self.repository.saved_attendance)
+        self.refresher.request_refresh.assert_called_once_with(self.repository.employee_user_id)
 
     async def test_approval_allowed_after_filing_but_before_approval_deadline(self):
         self.repository.cutoff = OvertimeCutoff(

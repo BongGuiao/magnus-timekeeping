@@ -68,7 +68,12 @@ def get_current_authorization_use_case(
     return GetCurrentAuthorizationUseCase(uow)
 
 
-def require_permission(permission_code: str, *, verify_approval_identity: bool = False):
+def require_permission(
+    permission_code: str,
+    *,
+    verify_approval_identity: bool = False,
+    allowed_role_codes: tuple[str, ...] = (),
+):
     async def permission_checker(
         claims: dict = Depends(get_current_user_claims),
         use_case: GetCurrentAuthorizationUseCase = Depends(get_current_authorization_use_case),
@@ -81,7 +86,11 @@ def require_permission(permission_code: str, *, verify_approval_identity: bool =
                 detail="Invalid user identity in authentication token.",
             ) from error
         authorization = await use_case.execute(user_id)
-        if permission_code not in authorization.permission_codes:
+        role_codes = [role_code.strip().upper() for role_code in authorization.role_codes]
+        if (
+            permission_code not in authorization.permission_codes
+            and not set(role_codes).intersection(allowed_role_codes)
+        ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Permission denied.",
@@ -100,15 +109,19 @@ def require_permission(permission_code: str, *, verify_approval_identity: bool =
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Your employee profile changed. Sign in again before reviewing approvals.",
                 )
-            role_codes = [role_code.strip().upper() for role_code in authorization.role_codes]
             return {**claims, "role_codes": role_codes, "role": resolve_app_role(role_codes).value}
         return claims
 
     return permission_checker
 
 
-def require_approval_permission(permission_code: str):
-    return require_permission(permission_code, verify_approval_identity=True)
+def require_approval_permission(permission_code: str, *, allow_hr_admin: bool = False):
+    allowed_role_codes = ("HR_ADMIN",) if allow_hr_admin else ()
+    return require_permission(
+        permission_code,
+        verify_approval_identity=True,
+        allowed_role_codes=allowed_role_codes,
+    )
 
 
 def require_any_permission(*permission_codes: str):

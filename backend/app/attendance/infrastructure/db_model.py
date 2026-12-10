@@ -229,6 +229,11 @@ class OvertimeApplicationModel(Base):
     __tablename__ = "overtime_applications"
     __table_args__ = (
         CheckConstraint(
+            "(attendance_record_id IS NOT NULL AND official_business_request_id IS NULL) "
+            "OR (attendance_record_id IS NULL AND official_business_request_id IS NOT NULL)",
+            name="ck_overtime_applications_exactly_one_source",
+        ),
+        CheckConstraint(
             "requested_end_at > requested_start_at",
             name="ck_overtime_applications_requested_period",
         ),
@@ -252,6 +257,14 @@ class OvertimeApplicationModel(Base):
                 "is_active AND overtime_type = 'REST_DAY_WORK' AND status IN ('PENDING', 'APPROVED')"
             ),
         ),
+        Index("ix_overtime_applications_ob_request_id", "official_business_request_id"),
+        Index(
+            "uq_overtime_applications_ob_type",
+            "official_business_request_id",
+            "overtime_type",
+            unique=True,
+            postgresql_where=text("official_business_request_id IS NOT NULL"),
+        ),
         {"schema": "attendance"},
     )
 
@@ -267,11 +280,16 @@ class OvertimeApplicationModel(Base):
         nullable=False,
         index=True,
     )
-    attendance_record_id: Mapped[UUID] = mapped_column(
+    attendance_record_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
         ForeignKey("attendance.attendance_records.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
         index=True,
+    )
+    official_business_request_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("attendance.official_business_requests.id", ondelete="CASCADE"),
+        nullable=True,
     )
     daily_result_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
     authorization_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)

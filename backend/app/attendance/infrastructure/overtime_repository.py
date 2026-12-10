@@ -3,7 +3,7 @@ from datetime import date
 from typing import Any, Optional, Sequence
 from uuid import UUID
 
-from sqlalchemy import and_, exists, func, or_, select, true
+from sqlalchemy import and_, exists, false, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.attendance.domain.entities.attendance_employee import AttendanceEmployee
@@ -15,7 +15,12 @@ from app.attendance.domain.entities.overtime import (
 )
 from app.attendance.domain.overtime_rules import OPEN_APPLICATION_STATUSES
 from app.attendance.domain.exceptions import ConflictError
-from app.attendance.infrastructure.db_model import AttendanceModel, OvertimeApplicationModel, OvertimeApprovalReturnModel
+from app.attendance.infrastructure.db_model import (
+    AttendanceModel,
+    OfficialBusinessRequestModel,
+    OvertimeApplicationModel,
+    OvertimeApprovalReturnModel,
+)
 from app.attendance.infrastructure.attendance_merge_queries import not_merged_source
 from app.attendance.infrastructure.entity_mapping import copy_fields as _copy_fields
 from app.attendance.infrastructure.entity_mapping import to_attendance_employee as _employee
@@ -117,23 +122,49 @@ def latest_configured_overtime_cutoff_statement(employee_id: UUID, today: date):
 
 
 def _record(row) -> OvertimeApplicationRecord:
-    application, attendance, employee = row
+    application, attendance, employee, official_business = row
     return OvertimeApplicationRecord(
         _copy_fields(application, OvertimeApplication),
-        _copy_fields(attendance, OvertimeAttendance),
+        _copy_fields(attendance, OvertimeAttendance) if attendance is not None else None,
         _employee(employee),
+        official_business_approved=(
+            official_business is not None
+            and official_business.status == "APPROVED"
+            and official_business.is_active
+        ),
     )
 
 
 def _approval_scope(supervisor_employee_id: UUID | None, actor_employee_id: UUID | None):
     legacy_scope = (
         true() if supervisor_employee_id is None
-        else legacy_supervisor_scope(EmployeeModel.id, supervisor_employee_id, AttendanceModel.work_date)
+        else legacy_supervisor_scope(
+            EmployeeModel.id, supervisor_employee_id, OvertimeApplicationModel.attendance_date
+        )
     )
     reviewer_id = supervisor_employee_id or actor_employee_id
     return and_(
         approval_route_scope("overtime_application", OvertimeApplicationModel.id, reviewer_id, legacy_scope),
         EmployeeModel.id != reviewer_id if reviewer_id is not None else true(),
+    )
+
+
+def _hr_admin_ob_scope(actor_employee_id: UUID | None):
+    return and_(
+        EmployeeModel.id != actor_employee_id if actor_employee_id is not None else true(),
+        or_(
+            and_(
+                OvertimeApplicationModel.official_business_request_id.is_not(None),
+                OfficialBusinessRequestModel.status == "APPROVED",
+                OfficialBusinessRequestModel.is_active.is_(True),
+            ),
+            approval_route_scope(
+                "overtime_application",
+                OvertimeApplicationModel.id,
+                actor_employee_id,
+                false(),
+            ),
+        ),
     )
 
 
@@ -395,18 +426,25 @@ class SqlAlchemyOvertimeRepository:
 
     async def lock_approved_application(self, application_id: UUID) -> Optional[OvertimeApplicationRecord]:
         statement = (
-            select(OvertimeApplicationModel, AttendanceModel, EmployeeModel)
-            .join(AttendanceModel, AttendanceModel.id == OvertimeApplicationModel.attendance_record_id)
+            select(
+                OvertimeApplicationModel, AttendanceModel, EmployeeModel,
+                OfficialBusinessRequestModel,
+            )
+            .outerjoin(AttendanceModel, AttendanceModel.id == OvertimeApplicationModel.attendance_record_id)
             .join(EmployeeModel, EmployeeModel.id == OvertimeApplicationModel.employee_id)
+            .outerjoin(
+                OfficialBusinessRequestModel,
+                OfficialBusinessRequestModel.id == OvertimeApplicationModel.official_business_request_id,
+            )
             .where(
                 OvertimeApplicationModel.id == application_id,
                 OvertimeApplicationModel.status == "APPROVED",
                 OvertimeApplicationModel.is_active.is_(True),
             )
-            .with_for_update(of=(OvertimeApplicationModel, AttendanceModel))
+            .with_for_update(of=OvertimeApplicationModel)
         )
         row = (await self._session.execute(statement)).first()
-        return _record(row) if row is not None else None
+        return await self._lock_attendance(row) if row is not None else None
 
     async def save_application(self, application: OvertimeApplication) -> None:
         model = await self._session.get(OvertimeApplicationModel, application.id)
@@ -448,10 +486,17 @@ class SqlAlchemyOvertimeRepository:
 
     async def list_applications_for_user(self, user_id: UUID) -> list[OvertimeApplicationRecord]:
         statement = (
-            select(OvertimeApplicationModel, AttendanceModel, EmployeeModel)
-            .join(AttendanceModel, AttendanceModel.id == OvertimeApplicationModel.attendance_record_id)
+            select(
+                OvertimeApplicationModel, AttendanceModel, EmployeeModel,
+                OfficialBusinessRequestModel,
+            )
+            .outerjoin(AttendanceModel, AttendanceModel.id == OvertimeApplicationModel.attendance_record_id)
             .join(EmployeeModel, EmployeeModel.id == OvertimeApplicationModel.employee_id)
             .join(UserModel, UserModel.employee_id == EmployeeModel.id)
+            .outerjoin(
+                OfficialBusinessRequestModel,
+                OfficialBusinessRequestModel.id == OvertimeApplicationModel.official_business_request_id,
+            )
             .where(UserModel.id == user_id, OvertimeApplicationModel.is_active.is_(True))
             .order_by(
                 OvertimeApplicationModel.attendance_date.desc(),
@@ -461,18 +506,34 @@ class SqlAlchemyOvertimeRepository:
         return [_record(row) for row in (await self._session.execute(statement)).all()]
 
     async def list_pending_applications(
-        self, supervisor_employee_id: Optional[UUID], actor_employee_id: Optional[UUID] = None
+        self,
+        supervisor_employee_id: Optional[UUID],
+        actor_employee_id: Optional[UUID] = None,
+        hr_admin_ob_access: bool = False,
     ) -> list[OvertimeApplicationRecord]:
+        reviewer_scope = _approval_scope(supervisor_employee_id, actor_employee_id)
+        if hr_admin_ob_access:
+            scoped_team = (
+                reviewer_scope if supervisor_employee_id is not None else false()
+            )
+            reviewer_scope = or_(scoped_team, _hr_admin_ob_scope(actor_employee_id))
         statement = (
-            select(OvertimeApplicationModel, AttendanceModel, EmployeeModel)
-            .join(AttendanceModel, AttendanceModel.id == OvertimeApplicationModel.attendance_record_id)
+            select(
+                OvertimeApplicationModel, AttendanceModel, EmployeeModel,
+                OfficialBusinessRequestModel,
+            )
+            .outerjoin(AttendanceModel, AttendanceModel.id == OvertimeApplicationModel.attendance_record_id)
             .join(EmployeeModel, EmployeeModel.id == OvertimeApplicationModel.employee_id)
+            .outerjoin(
+                OfficialBusinessRequestModel,
+                OfficialBusinessRequestModel.id == OvertimeApplicationModel.official_business_request_id,
+            )
             .where(
                 OvertimeApplicationModel.status == "PENDING",
                 OvertimeApplicationModel.is_active.is_(True),
                 EmployeeModel.is_active.is_(True),
                 EmployeeModel.record_status == "ACTIVE",
-                _approval_scope(supervisor_employee_id, actor_employee_id),
+                reviewer_scope,
             )
             .order_by(OvertimeApplicationModel.created_at, EmployeeModel.employee_no)
         )
@@ -481,31 +542,52 @@ class SqlAlchemyOvertimeRepository:
     async def lock_pending_application(
         self, application_id: UUID, supervisor_employee_id: Optional[UUID],
         actor_employee_id: Optional[UUID] = None,
+        hr_admin_ob_access: bool = False,
     ) -> Optional[OvertimeApplicationRecord]:
+        reviewer_scope = _approval_scope(supervisor_employee_id, actor_employee_id)
+        if hr_admin_ob_access:
+            scoped_team = (
+                reviewer_scope if supervisor_employee_id is not None else false()
+            )
+            reviewer_scope = or_(scoped_team, _hr_admin_ob_scope(actor_employee_id))
         statement = (
-            select(OvertimeApplicationModel, AttendanceModel, EmployeeModel)
-            .with_for_update(of=(OvertimeApplicationModel, AttendanceModel))
-            .join(AttendanceModel, AttendanceModel.id == OvertimeApplicationModel.attendance_record_id)
+            select(
+                OvertimeApplicationModel, AttendanceModel, EmployeeModel,
+                OfficialBusinessRequestModel,
+            )
+            .with_for_update(of=OvertimeApplicationModel)
+            .outerjoin(AttendanceModel, AttendanceModel.id == OvertimeApplicationModel.attendance_record_id)
             .join(EmployeeModel, EmployeeModel.id == OvertimeApplicationModel.employee_id)
+            .outerjoin(
+                OfficialBusinessRequestModel,
+                OfficialBusinessRequestModel.id == OvertimeApplicationModel.official_business_request_id,
+            )
             .where(
                 OvertimeApplicationModel.id == application_id,
                 OvertimeApplicationModel.status == "PENDING",
                 OvertimeApplicationModel.is_active.is_(True),
-                _approval_scope(supervisor_employee_id, actor_employee_id),
+                reviewer_scope,
             )
         )
         row = (await self._session.execute(statement)).first()
-        return _record(row) if row is not None else None
+        return await self._lock_attendance(row) if row is not None else None
 
     async def lock_owned_application(
         self, application_id: UUID, user_id: UUID
     ) -> Optional[OvertimeApplicationRecord]:
         statement = (
-            select(OvertimeApplicationModel, AttendanceModel, EmployeeModel)
-            .with_for_update(of=(OvertimeApplicationModel, AttendanceModel))
-            .join(AttendanceModel, AttendanceModel.id == OvertimeApplicationModel.attendance_record_id)
+            select(
+                OvertimeApplicationModel, AttendanceModel, EmployeeModel,
+                OfficialBusinessRequestModel,
+            )
+            .with_for_update(of=OvertimeApplicationModel)
+            .outerjoin(AttendanceModel, AttendanceModel.id == OvertimeApplicationModel.attendance_record_id)
             .join(EmployeeModel, EmployeeModel.id == OvertimeApplicationModel.employee_id)
             .join(UserModel, UserModel.employee_id == EmployeeModel.id)
+            .outerjoin(
+                OfficialBusinessRequestModel,
+                OfficialBusinessRequestModel.id == OvertimeApplicationModel.official_business_request_id,
+            )
             .where(
                 OvertimeApplicationModel.id == application_id,
                 OvertimeApplicationModel.is_active.is_(True),
@@ -513,4 +595,18 @@ class SqlAlchemyOvertimeRepository:
             )
         )
         row = (await self._session.execute(statement)).first()
-        return _record(row) if row is not None else None
+        return await self._lock_attendance(row) if row is not None else None
+
+    async def _lock_attendance(self, row) -> OvertimeApplicationRecord:
+        record = _record(row)
+        if record.attendance is not None:
+            attendance = await self._session.scalar(
+                select(AttendanceModel)
+                .where(AttendanceModel.id == record.attendance.id)
+                .with_for_update()
+            )
+            if attendance is None:
+                record.attendance = None
+            else:
+                record.attendance = _copy_fields(attendance, OvertimeAttendance)
+        return record

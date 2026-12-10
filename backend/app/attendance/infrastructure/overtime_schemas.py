@@ -55,7 +55,8 @@ class OvertimeApplicationDecisionSchema(BaseModel):
 class OvertimeApplicationSchema(BaseModel):
     id: UUID
     application_no: str
-    attendance_record_id: UUID
+    attendance_record_id: UUID | None
+    official_business_request_id: UUID | None = None
     employee_id: UUID
     employee_code: str
     employee_name: str

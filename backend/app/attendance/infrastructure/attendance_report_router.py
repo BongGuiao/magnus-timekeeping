@@ -11,6 +11,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.attendance.domain.worked_minutes import (
     allocate_official_business_minutes,
+    official_business_meal_break_minutes,
     requires_scheduled_work,
     scheduled_work_minutes,
     shift_coverage,
@@ -1233,36 +1234,43 @@ async def get_attendance_detail_report(
 
         employee_ids = set(employees_by_id)
         overtime_by_attendance: dict[UUID, list[AttendanceReportOvertime]] = {}
+        overtime_by_employee_date: dict[tuple[UUID, date], list[AttendanceReportOvertime]] = {}
         leave_by_employee_date: dict[tuple[UUID, date], list[AttendanceReportLeave]] = {}
         official_business_by_employee_date: dict[
             tuple[UUID, date], list[AttendanceReportOfficialBusiness]
         ] = {}
         business_requests_by_employee: dict[UUID, list[OfficialBusinessRequestModel]] = {}
 
-        if attendance_ids:
+        if employee_ids:
             overtime_rows = (
                 await session.scalars(
                     select(OvertimeApplicationModel)
                     .where(
-                        OvertimeApplicationModel.attendance_record_id.in_(attendance_ids),
+                        OvertimeApplicationModel.employee_id.in_(employee_ids),
+                        OvertimeApplicationModel.attendance_date >= from_date,
+                        OvertimeApplicationModel.attendance_date <= to_date,
                         OvertimeApplicationModel.is_active.is_(True),
                     )
                     .order_by(OvertimeApplicationModel.created_at)
                 )
             ).all()
             for application in overtime_rows:
-                overtime_by_attendance.setdefault(
-                    application.attendance_record_id, []
-                ).append(
-                    AttendanceReportOvertime(
-                        application_no=application.application_no,
-                        overtime_type=application.overtime_type,
-                        requested_minutes=application.requested_minutes,
-                        approved_minutes=application.supervisor_approved_minutes,
-                        payable_minutes=application.final_payable_minutes,
-                        status=application.status,
-                    )
+                report_application = AttendanceReportOvertime(
+                    application_no=application.application_no,
+                    overtime_type=application.overtime_type,
+                    requested_minutes=application.requested_minutes,
+                    approved_minutes=application.supervisor_approved_minutes,
+                    payable_minutes=application.final_payable_minutes,
+                    status=application.status,
                 )
+                if application.attendance_record_id is not None:
+                    overtime_by_attendance.setdefault(
+                        application.attendance_record_id, []
+                    ).append(report_application)
+                else:
+                    overtime_by_employee_date.setdefault(
+                        (application.employee_id, application.attendance_date), []
+                    ).append(report_application)
 
         if employee_ids:
             leave_by_employee_date = await _load_report_leave(session, employee_ids, from_date, to_date)
@@ -1333,7 +1341,6 @@ async def get_attendance_detail_report(
                         ScheduleSegmentModel.schedule_template_id.in_(template_ids),
                         ScheduleSegmentModel.break_slot == "MEAL_BREAK",
                         ScheduleSegmentModel.segment_type == "UNPAID_BREAK",
-                        ScheduleSegmentModel.auto_deduct.is_(True),
                     )
                 )
             ).all()
@@ -1543,8 +1550,9 @@ async def get_attendance_detail_report(
                     night_differential_overtime_minutes=(
                         attendance.night_differential_overtime_minutes
                     ),
-                    overtime_applications=overtime_by_attendance.get(
-                        attendance.id, []
+                    overtime_applications=(
+                        overtime_by_attendance.get(attendance.id, [])
+                        + overtime_by_employee_date.get((employee.id, attendance.work_date), [])
                     ),
                     leave_applications=leave_by_employee_date.get(
                         (employee.id, attendance.work_date), []
@@ -1562,8 +1570,9 @@ async def get_attendance_detail_report(
                 employee.id,
                 record,
                 required_minutes,
-                meal_break_minutes_by_template.get(
-                    attendance.schedule_template_id, 0
+                official_business_meal_break_minutes(
+                    record.expected_clock_in_at, record.expected_clock_out_at, required_minutes,
+                    meal_break_minutes_by_template.get(attendance.schedule_template_id),
                 ),
             )
             for (attendance, employee, _, required_minutes), record in zip(
@@ -1669,7 +1678,9 @@ async def get_attendance_detail_report(
                         regular_overtime_minutes=0,
                         night_differential_minutes=0,
                         night_differential_overtime_minutes=0,
-                        overtime_applications=[],
+                        overtime_applications=overtime_by_employee_date.get(
+                            (employee_id, work_date), []
+                        ),
                         leave_applications=leave_by_employee_date.get(
                             (employee_id, work_date), []
                         ),
@@ -1683,8 +1694,11 @@ async def get_attendance_detail_report(
                         employee_id,
                         report_records[-1],
                         template.required_minutes if is_workday and template else None,
-                        meal_break_minutes_by_template.get(
-                            selected_template_id, 0
+                        official_business_meal_break_minutes(
+                            report_records[-1].expected_clock_in_at,
+                            report_records[-1].expected_clock_out_at,
+                            template.required_minutes if is_workday and template else None,
+                            meal_break_minutes_by_template.get(selected_template_id),
                         ),
                     )
                 )

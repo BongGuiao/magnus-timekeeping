@@ -14,7 +14,7 @@ from app.attendance.application.use_case import (
     resolve_schedule_day,
 )
 from app.attendance.domain.worked_minutes import (
-    auto_deducted_meal_break_minutes,
+    official_business_meal_break_minutes,
     requires_scheduled_work,
 )
 from app.attendance.infrastructure.db_model import (
@@ -153,8 +153,13 @@ async def _scheduled_days_without_attendance(
                 template.required_minutes if template is not None else 0
             ) or 0
         scheduled_minutes = template_minutes[schedule.schedule_template_id]
-        meal_break_minutes = auto_deducted_meal_break_minutes(
-            (schedule.schedule_context or {}).get("break_rules", [])
+        meal_rules = [
+            rule for rule in (schedule.schedule_context or {}).get("break_rules", [])
+            if rule.get("break_slot") == "MEAL_BREAK" and rule.get("segment_type") == "UNPAID_BREAK"
+        ]
+        meal_break_minutes = official_business_meal_break_minutes(
+            schedule.expected_clock_in_at, schedule.expected_clock_out_at, scheduled_minutes,
+            sum(rule["break_minutes"] for rule in meal_rules) if meal_rules else None,
         )
         day_type = await resolve_attendance_day_type(session, employee_id, work_date)
         facts.append(
@@ -970,7 +975,7 @@ class CalculateEmployeeCutoffResultsUseCase:
                         AttendanceModel,
                         UserModel.employee_id,
                         ScheduleTemplateModel.required_minutes,
-                        ScheduleSegmentModel.break_minutes,
+                        ScheduleSegmentModel,
                     )
                     .join(UserModel, UserModel.id == AttendanceModel.user_id)
                     .outerjoin(
@@ -984,7 +989,6 @@ class CalculateEmployeeCutoffResultsUseCase:
                             == AttendanceModel.schedule_template_id,
                             ScheduleSegmentModel.break_slot == "MEAL_BREAK",
                             ScheduleSegmentModel.segment_type == "UNPAID_BREAK",
-                            ScheduleSegmentModel.auto_deduct.is_(True),
                         ),
                     )
                     .where(
@@ -1011,7 +1015,10 @@ class CalculateEmployeeCutoffResultsUseCase:
                         expected_clock_out_at=record.expected_clock_out_at,
                         clock_in_at=record.corrected_clock_in_at or record.clock_in_at,
                         clock_out_at=record.corrected_clock_out_at or record.clock_out_at,
-                        meal_break_minutes=meal_break_minutes or 0,
+                        meal_break_minutes=official_business_meal_break_minutes(
+                            record.expected_clock_in_at, record.expected_clock_out_at, required_minutes,
+                            meal_rule.break_minutes if meal_rule else None,
+                        ),
                         schedule_credited=(
                             _schedule_mode_for_date(
                                 schedule_assignment_rows,
@@ -1021,7 +1028,7 @@ class CalculateEmployeeCutoffResultsUseCase:
                             == "SCHEDULE_CREDITED"
                         ),
                     )
-                    for record, employee_id, required_minutes, meal_break_minutes
+                    for record, employee_id, required_minutes, meal_rule
                     in attendance_result.all()
                 ]
 
@@ -1158,11 +1165,17 @@ class CalculateEmployeeCutoffResultsUseCase:
                     select(
                         OvertimeApplicationModel,
                         AttendanceModel,
+                        OfficialBusinessRequestModel,
                         not_merged_source().label("is_canonical"),
                     )
-                    .join(
+                    .outerjoin(
                         AttendanceModel,
                         AttendanceModel.id == OvertimeApplicationModel.attendance_record_id,
+                    )
+                    .outerjoin(
+                        OfficialBusinessRequestModel,
+                        OfficialBusinessRequestModel.id
+                        == OvertimeApplicationModel.official_business_request_id,
                     )
                     .where(
                         OvertimeApplicationModel.employee_id.in_(employee_ids),
@@ -1172,8 +1185,57 @@ class CalculateEmployeeCutoffResultsUseCase:
                         OvertimeApplicationModel.is_active.is_(True),
                     )
                 )
-                for application, record, is_canonical in overtime_result.all():
+                for application, record, official_business, is_canonical in overtime_result.all():
+                    if record is None:
+                        if (
+                            official_business is None
+                            or not official_business.is_active
+                            or official_business.status != "APPROVED"
+                            or official_business.employee_id != application.employee_id
+                            or official_business.approved_minutes is None
+                        ):
+                            raise ValueError(
+                                f"Approved overtime application {application.application_no} no longer matches "
+                                "an approved official business request."
+                            )
+                        schedule = await resolve_schedule_day(
+                            session, application.employee_id, application.attendance_date,
+                        )
+                        if (
+                            schedule.work_type != "REG"
+                            or not schedule.ot_eligible
+                            or schedule.schedule_template_id is None
+                            or schedule.expected_clock_in_at is None
+                            or schedule.expected_clock_out_at is None
+                            or application.requested_start_at < schedule.expected_clock_out_at
+                            or application.requested_end_at > official_business.end_at
+                            or application.attendance_date
+                            != schedule.expected_clock_in_at.astimezone(PH_TIMEZONE).date()
+                        ):
+                            raise ValueError(
+                                f"Approved overtime application {application.application_no} no longer matches "
+                                "its assigned schedule and official business period."
+                            )
+                        template = await session.get(
+                            ScheduleTemplateModel, schedule.schedule_template_id,
+                        )
+                        if template is None or application.requested_minutes > max(
+                            official_business.approved_minutes - template.required_minutes, 0
+                        ):
+                            raise ValueError(
+                                f"Approved overtime application {application.application_no} exceeds "
+                                "the approved official business time above scheduled minutes."
+                            )
+                        work_type = schedule.work_type
+                        day_type = await resolve_attendance_day_type(
+                            session, application.employee_id, application.attendance_date,
+                        )
+                    else:
+                        work_type = record.work_type
+                        day_type = record.day_type
                     if application.overtime_type == "REST_DAY_WORK":
+                        if record is None:
+                            raise ValueError("Rest-day overtime must be linked to attendance.")
                         actual_start = record.corrected_clock_in_at or record.clock_in_at
                         actual_end = record.corrected_clock_out_at or record.clock_out_at
                         if (
@@ -1196,8 +1258,8 @@ class CalculateEmployeeCutoffResultsUseCase:
                         attendance_date=application.attendance_date,
                         payable_minutes=application.final_payable_minutes or 0,
                         overtime_type=application.overtime_type,
-                        work_type=record.work_type,
-                        day_type=record.day_type,
+                        work_type=work_type,
+                        day_type=day_type,
                         rest_night_regular_minutes=(
                             calculate_night_differential_minutes(
                                 actual_clock_in_at=application.requested_start_at,
