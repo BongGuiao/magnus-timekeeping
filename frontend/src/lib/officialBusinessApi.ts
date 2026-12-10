@@ -78,6 +78,15 @@ export function fetchOfficialBusinessOptions(): Promise<OfficialBusinessOptions>
   )
 }
 
+export function previewOfficialBusinessDuration(startAt: string, endAt: string): Promise<{ requested_minutes: number }> {
+  return request(
+    () => apiClient.get<ApiSuccessEnvelope<{ requested_minutes: number }>>(`${BASE_PATH}/duration-preview`, {
+      params: { start_at: startAt, end_at: endAt },
+    }),
+    'Could not calculate the official business duration.',
+  )
+}
+
 export function createOfficialBusinessRequest(
   payload: OfficialBusinessInput,
   submit: boolean,

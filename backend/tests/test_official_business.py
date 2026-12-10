@@ -1,5 +1,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -17,7 +19,10 @@ from app.attendance.infrastructure.official_business_router import (
     get_my_official_business_requests,
     get_official_business_options,
     get_pending_official_business_requests,
+    preview_official_business_duration,
     _reviewer,
+    _validate_request,
+    _validate_within_schedule,
     submit_official_business_request,
     update_official_business_request,
 )
@@ -53,13 +58,13 @@ class OfficialBusinessSchemaTests(unittest.TestCase):
         self.assertFalse(is_admin)
         self.assertEqual(scope, supervisor_id)
 
-    def test_trims_text_and_defaults_requested_minutes_to_duration(self):
+    def test_trims_text_and_defers_default_minutes_to_schedule_validation(self):
         payload = OfficialBusinessCreateSchema(**_payload(client_name="  ", jo_reference=" JO-1 "))
         self.assertEqual(payload.destination, "Client office, Makati")
         self.assertEqual(payload.purpose, "Site visit")
         self.assertIsNone(payload.client_name)
         self.assertEqual(payload.jo_reference, "JO-1")
-        self.assertEqual(payload.requested_minutes, 180)
+        self.assertIsNone(payload.requested_minutes)
         self.assertFalse(payload.submit)
 
     def test_invalid_payloads_are_rejected(self):
@@ -91,6 +96,76 @@ class OfficialBusinessSchemaTests(unittest.TestCase):
             OfficialBusinessDecisionSchema(decision="APPROVED", row_version=1)
         with self.assertRaises(ValidationError):
             OfficialBusinessDecisionSchema(decision="REJECTED", approved_minutes=5, row_version=1, rejection_reason="Reason")
+
+
+class OfficialBusinessDurationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_preview_returns_scheduled_net_minutes_for_employee(self):
+        employee = SimpleNamespace(id=EMPLOYEE_ID)
+        uow = _SessionUow(SimpleNamespace(flush=AsyncMock()))
+        with patch(
+            "app.attendance.infrastructure.official_business_router._employee_for_user",
+            new=AsyncMock(return_value=employee),
+        ), patch(
+            "app.attendance.infrastructure.official_business_router._validate_within_schedule",
+            new=AsyncMock(return_value=480),
+        ) as calculate:
+            result = await preview_official_business_duration(
+                datetime(2026, 10, 20, 9, tzinfo=MANILA),
+                datetime(2026, 10, 20, 18, tzinfo=MANILA),
+                claims={"sub": str(uuid4())}, uow=uow,
+            )
+        self.assertEqual(result.data, {"requested_minutes": 480})
+        self.assertEqual(calculate.await_args.args[1], EMPLOYEE_ID)
+
+    async def test_preview_uses_configured_auto_deduct_break_for_full_and_partial_shifts(self):
+        start = datetime(2026, 10, 20, 9, tzinfo=MANILA)
+        shift = SimpleNamespace(
+            work_type="REG", expected_clock_in_at=start,
+            expected_clock_out_at=start + timedelta(hours=9),
+            schedule_context={"break_rules": [{
+                "break_slot": "MEAL_BREAK", "segment_type": "UNPAID_BREAK",
+                "auto_deduct": True, "break_minutes": 60,
+            }]},
+        )
+        rest = SimpleNamespace(work_type="REST")
+
+        async def resolve(_session, _employee, day):
+            return shift if day == start.date() else rest
+
+        with patch(
+            "app.attendance.infrastructure.official_business_router.resolve_schedule_day",
+            new=AsyncMock(side_effect=resolve),
+        ):
+            self.assertEqual(await _validate_within_schedule(None, EMPLOYEE_ID, start, start + timedelta(hours=9)), 480)
+            self.assertEqual(await _validate_within_schedule(None, EMPLOYEE_ID, start, start + timedelta(hours=2)), 60)
+            self.assertEqual(await _validate_within_schedule(None, EMPLOYEE_ID, start, start + timedelta(minutes=30)), 0)
+            with self.assertRaises(HTTPException):
+                await _validate_within_schedule(None, EMPLOYEE_ID, start - timedelta(hours=1), start + timedelta(hours=2))
+
+    async def test_validation_defaults_and_limits_minutes_but_preserves_legacy_drafts(self):
+        session = SimpleNamespace(
+            scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [uuid4()])),
+            scalar=AsyncMock(return_value=None),
+        )
+        with patch(
+            "app.attendance.infrastructure.official_business_router._validate_within_schedule",
+            new=AsyncMock(return_value=120),
+        ):
+            default = OfficialBusinessCreateSchema(**_payload())
+            await _validate_request(session, EMPLOYEE_ID, default)
+            self.assertEqual(default.requested_minutes, 120)
+
+            too_many = OfficialBusinessCreateSchema(**_payload(requested_minutes=180))
+            with self.assertRaises(HTTPException):
+                await _validate_request(session, EMPLOYEE_ID, too_many)
+            await _validate_request(session, EMPLOYEE_ID, too_many, preserve_existing_minutes=True)
+            self.assertEqual(too_many.requested_minutes, 180)
+
+        with patch(
+            "app.attendance.infrastructure.official_business_router._validate_within_schedule",
+            new=AsyncMock(return_value=0),
+        ), self.assertRaises(HTTPException):
+            await _validate_request(session, EMPLOYEE_ID, OfficialBusinessCreateSchema(**_payload()))
 
 
 class _SessionUow:
@@ -142,7 +217,10 @@ class OfficialBusinessDatabaseTests(unittest.IsolatedAsyncioTestCase):
         draft = await self._create(geofence_id=COMPANY_B_GEOFENCE, client_name="ACME")
         self.assertEqual(draft.status, "DRAFT")
         self.assertRegex(draft.request_no, r"^OB-20261020-[0-9A-F]{12}$")
-        self.assertEqual(draft.requested_minutes, 180)
+        expected_minutes = await _validate_within_schedule(
+            self.session, EMPLOYEE_ID, draft.start_at, draft.end_at,
+        )
+        self.assertEqual(draft.requested_minutes, expected_minutes)
         self.assertIsNotNone(draft.geofence_name)
 
         mine = (await get_my_official_business_requests(claims=self._claims(EMPLOYEE_ID), uow=self.uow)).data
@@ -162,7 +240,7 @@ class OfficialBusinessDatabaseTests(unittest.IsolatedAsyncioTestCase):
         # Adjacent periods do not overlap.
         await self._create(
             start_at=datetime(2026, 10, 20, 12, 0, tzinfo=MANILA),
-            end_at=datetime(2026, 10, 20, 13, 0, tzinfo=MANILA),
+            end_at=datetime(2026, 10, 20, 14, 0, tzinfo=MANILA),
         )
 
         # Company A geofence ends 2026-10-31; a November request falls outside its effective range.
@@ -289,11 +367,11 @@ class OfficialBusinessDatabaseTests(unittest.IsolatedAsyncioTestCase):
         approved = (
             await decide_official_business_request(
                 pending.id,
-                OfficialBusinessDecisionSchema(decision="APPROVED", approved_minutes=150, row_version=pending.row_version),
+                OfficialBusinessDecisionSchema(decision="APPROVED", approved_minutes=pending.requested_minutes, row_version=pending.row_version),
                 claims=self._claims(SUPERVISOR_ID), uow=self.uow, es_client=None,
             )
         ).data
-        self.assertEqual((approved.status, approved.approved_minutes), ("APPROVED", 150))
+        self.assertEqual((approved.status, approved.approved_minutes), ("APPROVED", pending.requested_minutes))
 
         rejected_source = await self._create(
             submit=True,

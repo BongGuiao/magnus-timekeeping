@@ -108,6 +108,12 @@ def _overlap_seconds(
     return max(0.0, (min(first_end, second_end) - max(first_start, second_start)).total_seconds())
 
 
+def official_business_window_seconds(
+    start_at: datetime, end_at: datetime, meal_break_minutes: int,
+) -> float:
+    return max(0.0, (end_at - start_at).total_seconds() - max(meal_break_minutes, 0) * 60)
+
+
 def allocate_official_business_minutes(
     start_at: datetime,
     end_at: datetime,
@@ -138,10 +144,7 @@ def allocate_official_business_minutes(
     for shift, window_start, window_end, lunch_minutes in shift_windows:
         if remaining <= 0:
             break
-        seconds = (
-            (window_end - window_start).total_seconds()
-            - lunch_minutes * 60
-        )
+        seconds = official_business_window_seconds(window_start, window_end, lunch_minutes)
         if shift.worked_start is not None:
             seconds -= _overlap_seconds(
                 window_start,

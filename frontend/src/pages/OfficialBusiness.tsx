@@ -14,6 +14,7 @@ import {
   formatManilaDateTime,
   isoToManilaInput,
   manilaInputToIso,
+  previewOfficialBusinessDuration,
   submitOfficialBusinessRequest,
   updateOfficialBusinessRequest,
   type OfficialBusinessInput,
@@ -83,6 +84,11 @@ export default function OfficialBusiness({ employeeName, previewOnly = false, on
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
+  const [durationCheck, setDurationCheck] = useState<{
+    key: string
+    minutes?: number
+    error?: string
+  } | null>(null)
 
   useEffect(() => {
     if (previewOnly) return
@@ -100,7 +106,23 @@ export default function OfficialBusiness({ employeeName, previewOnly = false, on
   }, [previewOnly])
 
   const duration = durationMinutes(form.startAt, form.endAt)
-  const requestedMinutes = minutesEdited ? form.requestedMinutes : duration ? String(duration) : ''
+  const checkKey = duration > 0 && duration <= 31 * 24 * 60 ? `${form.startAt}|${form.endAt}` : ''
+  const currentCheck = durationCheck?.key === checkKey ? durationCheck : null
+  const requestedMinutes = minutesEdited ? form.requestedMinutes
+    : currentCheck?.minutes !== undefined ? String(currentCheck.minutes) : ''
+
+  useEffect(() => {
+    if (previewOnly || !loaded || !checkKey) return
+    let active = true
+    void previewOfficialBusinessDuration(manilaInputToIso(form.startAt), manilaInputToIso(form.endAt))
+      .then((result) => {
+        if (active) setDurationCheck({ key: checkKey, minutes: result.requested_minutes })
+      })
+      .catch((cause: unknown) => {
+        if (active) setDurationCheck({ key: checkKey, error: errorText(cause) })
+      })
+    return () => { active = false }
+  }, [previewOnly, loaded, checkKey, form.startAt, form.endAt])
 
   // Keep the selected option visible when editing a draft whose geofence/vehicle is no longer offered.
   const geofenceOptions = useMemo(() => {
@@ -152,8 +174,16 @@ export default function OfficialBusiness({ employeeName, previewOnly = false, on
       setError('An official business request cannot exceed 31 days.')
       return null
     }
-    if (!Number.isInteger(minutes) || minutes <= 0 || minutes > duration) {
-      setError(`Requested minutes must be a whole number from 1 to ${duration}.`)
+    if (!currentCheck || currentCheck.error || currentCheck.minutes === undefined) {
+      setError(currentCheck?.error ?? 'Wait for the scheduled duration calculation before saving.')
+      return null
+    }
+    if (currentCheck.minutes <= 0) {
+      setError('The official business period has no minutes after the scheduled meal break.')
+      return null
+    }
+    if (!Number.isInteger(minutes) || minutes <= 0 || minutes > currentCheck.minutes) {
+      setError(`Requested minutes must be a whole number from 1 to ${currentCheck.minutes}.`)
       return null
     }
     if (!form.destination.trim() || !form.purpose.trim()) {
@@ -287,13 +317,21 @@ export default function OfficialBusiness({ employeeName, previewOnly = false, on
                 </select>
               </label>
               <label className="text-xs font-semibold text-slate-700">Requested minutes
-                <input required type="number" min={1} max={duration || undefined} step={1} value={requestedMinutes} onChange={(event) => { setMinutesEdited(true); update('requestedMinutes', event.target.value) }} className={inputClass} />
+                <input required type="number" min={1} max={currentCheck?.minutes || undefined} step={1} value={requestedMinutes} onChange={(event) => { setMinutesEdited(true); update('requestedMinutes', event.target.value) }} className={inputClass} />
               </label>
               <div className="rounded-lg border border-indigo-100 bg-indigo-50 p-3">
-                <p className="text-xs text-indigo-700">Scheduled period</p>
+                <p className="text-xs text-indigo-700">Elapsed period</p>
                 <p className="mt-1 text-lg font-bold text-indigo-900">{duration ? formatDuration(duration) : '--'}</p>
-                {minutesEdited && duration > 0 && (
-                  <button type="button" onClick={() => setMinutesEdited(false)} className="mt-1 text-xs font-semibold text-indigo-700 underline">Use full period</button>
+                {form.startAt && form.endAt && !duration && (
+                  <p role="alert" className="mt-1 text-xs text-rose-700">Enter valid dates and times with the end later than the start.</p>
+                )}
+                {checkKey && !currentCheck && !previewOnly && <p className="mt-1 text-xs text-indigo-700">Calculating scheduled minutes...</p>}
+                {currentCheck?.error && <p role="alert" className="mt-1 text-xs text-rose-700">{currentCheck.error}</p>}
+                {currentCheck?.minutes !== undefined && (
+                  <p className="mt-1 text-xs text-indigo-700">{formatDuration(currentCheck.minutes)} after the scheduled meal break</p>
+                )}
+                {minutesEdited && currentCheck?.minutes !== undefined && (
+                  <button type="button" onClick={() => setMinutesEdited(false)} className="mt-1 text-xs font-semibold text-indigo-700 underline">Use calculated minutes</button>
                 )}
               </div>
               <div className="flex flex-wrap justify-end gap-2 sm:col-span-2">

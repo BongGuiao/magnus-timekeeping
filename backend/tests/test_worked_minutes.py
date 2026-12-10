@@ -37,7 +37,12 @@ class WorkedMinutesTests(unittest.TestCase):
 
         self.assertEqual(allocation, {shift_start.date(): 480})
 
-    def test_official_business_allocation_credits_partial_shift_without_auto_deducting_full_meal(self) -> None:
+        net_approved_allocation = allocate_official_business_minutes(
+            shift_start, shift_end, 480, [shift],
+        )
+        self.assertEqual(net_approved_allocation, {shift_start.date(): 480})
+
+    def test_official_business_allocation_caps_at_net_approved_minutes(self) -> None:
         shift_start = datetime(2026, 12, 23, 9, tzinfo=timezone(timedelta(hours=8)))
         shift_end = datetime(2026, 12, 23, 18, tzinfo=timezone(timedelta(hours=8)))
         shift = ShiftCoverage(

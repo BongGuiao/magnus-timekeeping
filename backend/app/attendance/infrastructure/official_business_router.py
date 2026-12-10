@@ -9,6 +9,10 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 from sqlalchemy import Date, bindparam, cast, exists, func, or_, select, text, true
 
 from app.attendance.application.use_case import resolve_schedule_day
+from app.attendance.domain.worked_minutes import (
+    auto_deducted_meal_break_minutes,
+    official_business_window_seconds,
+)
 from app.attendance.infrastructure.db_model import OfficialBusinessRequestModel
 from app.audit.infrastructure.dependencies import get_audit_es_client
 from app.audit.service import log_entity_action
@@ -78,9 +82,7 @@ class OfficialBusinessInputSchema(BaseModel):
         duration_minutes = int(duration.total_seconds() // 60)
         if duration_minutes <= 0:
             raise ValueError("The official business period must be at least one minute.")
-        if self.requested_minutes is None:
-            self.requested_minutes = duration_minutes
-        elif self.requested_minutes > duration_minutes:
+        if self.requested_minutes is not None and self.requested_minutes > duration_minutes:
             raise ValueError(
                 f"requested_minutes cannot exceed the {duration_minutes}-minute request period."
             )
@@ -270,13 +272,14 @@ async def _vehicles_table_exists(session) -> bool:
 async def _validate_within_schedule(
     session,
     employee_id: UUID,
-    payload: OfficialBusinessInputSchema,
-) -> None:
+    start_at: datetime,
+    end_at: datetime,
+) -> int:
     """Official business may only be filed inside the employee's scheduled shift(s)."""
-    windows: list[tuple[datetime, datetime]] = []
+    windows: list[tuple[datetime, datetime, int]] = []
     # Start a day early so an overnight shift from the previous date is included.
-    day = _local_date(payload.start_at) - timedelta(days=1)
-    last_day = _local_date(payload.end_at)
+    day = _local_date(start_at) - timedelta(days=1)
+    last_day = _local_date(end_at)
     while day <= last_day:
         schedule = await resolve_schedule_day(session, employee_id, day)
         if (
@@ -285,27 +288,37 @@ async def _validate_within_schedule(
             and schedule.expected_clock_out_at is not None
             and schedule.expected_clock_out_at > schedule.expected_clock_in_at
         ):
-            windows.append((schedule.expected_clock_in_at, schedule.expected_clock_out_at))
+            windows.append((
+                schedule.expected_clock_in_at,
+                schedule.expected_clock_out_at,
+                auto_deducted_meal_break_minutes((schedule.schedule_context or {}).get("break_rules", [])),
+            ))
         day += timedelta(days=1)
 
-    covered_until = payload.start_at
-    for window_start, window_end in sorted(windows):
+    covered_until = start_at
+    for window_start, window_end, _ in sorted(windows):
         if window_start > covered_until:
             break
         covered_until = max(covered_until, window_end)
-        if covered_until >= payload.end_at:
-            return
+        if covered_until >= end_at:
+            return sum(
+                int(official_business_window_seconds(
+                    max(start_at, shift_start), min(end_at, shift_end), meal_minutes,
+                ) // 60)
+                for shift_start, shift_end, meal_minutes in windows
+                if shift_start < end_at and shift_end > start_at
+            )
 
     relevant = [
         window
         for window in sorted(windows)
-        if window[0] < payload.end_at + timedelta(hours=12)
-        and window[1] > payload.start_at - timedelta(hours=12)
+        if window[0] < end_at + timedelta(hours=12)
+        and window[1] > start_at - timedelta(hours=12)
     ]
     if relevant:
         shifts = ", ".join(
             f"{start.astimezone(MANILA):%b %d %I:%M %p} - {end.astimezone(MANILA):%b %d %I:%M %p}"
-            for start, end in relevant
+            for start, end, _ in relevant
         )
         detail = (
             "Official business must be within your scheduled shift. "
@@ -321,6 +334,7 @@ async def _validate_request(
     employee_id: UUID,
     payload: OfficialBusinessInputSchema,
     exclude_request_id: UUID | None = None,
+    preserve_existing_minutes: bool = False,
 ) -> None:
     start_date = _local_date(payload.start_at)
     company_ids = set(
@@ -372,7 +386,22 @@ async def _validate_request(
                 detail="The selected vehicle is not active for your company.",
             )
 
-    await _validate_within_schedule(session, employee_id, payload)
+    available_minutes = await _validate_within_schedule(
+        session, employee_id, payload.start_at, payload.end_at,
+    )
+    if not preserve_existing_minutes:
+        if available_minutes <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="The official business period has no minutes after the scheduled meal break.",
+            )
+        if payload.requested_minutes is None:
+            payload.requested_minutes = available_minutes
+        elif payload.requested_minutes > available_minutes:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Requested minutes cannot exceed {available_minutes} minutes after the scheduled meal break.",
+            )
 
     overlap = select(OfficialBusinessRequestModel.request_no).where(
         OfficialBusinessRequestModel.employee_id == employee_id,
@@ -499,6 +528,24 @@ async def _own_request(
             detail=f"A {request.status.lower()} official business request cannot be changed.",
         )
     return request
+
+
+@router.get("/duration-preview", response_model=ResponseEnvelope[dict[str, int]])
+async def preview_official_business_duration(
+    start_at: AwareDatetime,
+    end_at: AwareDatetime,
+    claims: dict = Depends(require_permission("official_business.submit_own")),
+    uow: GenUnitOfWork = Depends(get_unit_of_work),
+):
+    if end_at <= start_at or end_at - start_at < timedelta(minutes=1):
+        raise HTTPException(status_code=422, detail="Enter an end time at least one minute after the start.")
+    if end_at - start_at > MAX_REQUEST_DURATION:
+        raise HTTPException(status_code=422, detail="An official business request cannot exceed 31 days.")
+    async with uow as active_uow:
+        session = _active_session(active_uow)
+        employee = await _employee_for_user(session, _user_id(claims))
+        minutes = await _validate_within_schedule(session, employee.id, start_at, end_at)
+    return ResponseEnvelope(status="success", data={"requested_minutes": minutes})
 
 
 @router.get("/options", response_model=ResponseEnvelope[OfficialBusinessOptionsSchema])
@@ -724,6 +771,7 @@ async def submit_official_business_request(
                 requested_minutes=request.requested_minutes,
             ),
             exclude_request_id=request.id,
+            preserve_existing_minutes=True,
         )
         request.status = "PENDING"
         request.updated_by = user_id
