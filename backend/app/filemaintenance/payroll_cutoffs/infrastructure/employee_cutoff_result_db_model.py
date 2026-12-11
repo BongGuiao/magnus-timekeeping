@@ -163,6 +163,11 @@ class EmployeeCutoffResultModel(Base):
         nullable=False,
         server_default=text("0"),
     )
+    nonworking_day_worked_minutes: Mapped[int] = mapped_column(
+        PositiveMinutes(),
+        nullable=False,
+        server_default=text("0"),
+    )
     employee_confirmation_status: Mapped[str] = mapped_column(
         String(30),
         nullable=False,

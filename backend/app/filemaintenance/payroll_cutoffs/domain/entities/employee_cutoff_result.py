@@ -160,6 +160,8 @@ class EmployeeCutoffTotals:
     exception_count: int = 0
     incomplete_time_source_count: int = 0
     incentive_waived_minutes: int = 0
+    # Special/holiday minutes worked on days with no required schedule.
+    nonworking_day_worked_minutes: int = 0
 
     @property
     def scheduled_days(self) -> Decimal:
@@ -221,6 +223,7 @@ class EmployeeCutoffResultEntity:
     special_rest_minutes: int = 0
     special_rest_ot_minutes: int = 0
     incentive_waived_minutes: int = 0
+    nonworking_day_worked_minutes: int = 0
 
 
 def _hours_to_minutes(hours: float | None) -> int:
@@ -390,6 +393,8 @@ def calculate_employee_cutoff_totals(
             else:
                 worked_minutes = max(_hours_to_minutes(record.approved_hours_worked), 0)
             _add_classified_minutes(current, worked_minutes, record.work_type, record.day_type)
+            if not requires_work and not is_rest:
+                current.nonworking_day_worked_minutes += worked_minutes
             night_minutes = max(_hours_to_minutes(record.approved_night_diff), 0)
             current.night_regular_minutes += (
                 0 if is_rest else min(night_minutes, worked_minutes) if requires_work else night_minutes

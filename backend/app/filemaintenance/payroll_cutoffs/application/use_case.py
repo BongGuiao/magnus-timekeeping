@@ -1466,6 +1466,7 @@ class CalculateEmployeeCutoffResultsUseCase:
                 result.exception_count = total.exception_count
                 result.incomplete_time_source_count = total.incomplete_time_source_count
                 result.incentive_waived_minutes = total.incentive_waived_minutes
+                result.nonworking_day_worked_minutes = total.nonworking_day_worked_minutes
                 result.employee_confirmation_status = "PENDING"
                 result.supervisor_status = "PENDING"
                 result.hr_status = "PENDING"

@@ -280,6 +280,34 @@ class GrossPayrollTests(unittest.TestCase):
         self.assertEqual(unpaid_line.minutes, 60)
         self.assertEqual(rest_day_line.minutes, 480)
 
+    def test_nonworking_special_day_work_does_not_cover_required_scheduled_minutes(self) -> None:
+        monthly_policy = PayrollGroupPolicy(
+            payroll_group_id=self.payroll_group_id,
+            rate_type="MONTHLY",
+            pay_frequency="SEMIMONTHLY",
+            standard_minutes_per_day=480,
+            annual_divisor=Decimal("313"),
+        )
+        time = replace(
+            self.time,
+            required_work_minutes=480,
+            component_minutes={"regular_minutes": 420, "special_day_minutes": 480},
+            nonworking_day_worked_minutes=480,
+        )
+
+        result = self.calculate(
+            time=time,
+            compensation=replace(self.compensation, base_rate=Decimal("20000.00")),
+            policy=monthly_policy,
+        )
+
+        unpaid_line = next(
+            line for line in result.lines if line.component_code == "UNPAID_TIME_DEDUCTION"
+        )
+        special_line = next(line for line in result.lines if line.component_code == "SPECIAL_DAY")
+        self.assertEqual(unpaid_line.minutes, 60)
+        self.assertEqual(special_line.minutes, 480)
+
     def test_monthly_pay_frequency_sets_salary_period_amount(self) -> None:
         monthly_policy = PayrollGroupPolicy(
             payroll_group_id=self.payroll_group_id,

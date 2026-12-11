@@ -392,7 +392,7 @@ For first/second cutoff timing, the cutoff designation must be set explicitly. N
 
 4. Investigate every HOLD message. Typical causes include missing full-period compensation, applicable earning rules, effective statutory schedules, tax-year opening balances, approved worked minutes or required cutoff designation. Correct the actual cause and recalculate, then verify every result is READY.
 
-Monthly-rated base pay is allocated according to frequency; unpaid scheduled time can reduce it using the configured daily equivalent and standard minutes. Paid leave and approved official business count as covered scheduled time. Daily and hourly rates use approved time minutes. Calculations depend on the configured rules and the particular employee’s facts.
+Monthly-rated base pay is allocated according to frequency; unpaid scheduled time can reduce it using the configured daily equivalent and standard minutes. Paid leave and approved official business count as covered scheduled time. Work on a non-working special day or regular holiday is paid through its earning rule but never offsets late, undertime or absences on scheduled workdays. Daily and hourly rates use approved time minutes. Calculations depend on the configured rules and the particular employee’s facts.
 
 ### 15.2 Independent approval and lock
 

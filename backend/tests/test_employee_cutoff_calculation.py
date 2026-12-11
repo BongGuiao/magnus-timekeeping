@@ -889,3 +889,27 @@ class AttendanceSourceFallbackTests(unittest.IsolatedAsyncioTestCase):
         ):
             rows = await _with_fallback_schedule_templates(session, [(record, uuid4(), None, None)])
         self.assertEqual(rows[0][2], 480)
+
+
+class NonworkingDayWorkedMinutesTests(unittest.TestCase):
+    def test_only_work_on_nonworking_special_days_is_tracked(self) -> None:
+        employee_id = uuid4()
+
+        def fact(work_date, day_type):
+            return AttendanceFact(
+                employee_id=employee_id, work_date=work_date, is_absent=False, approved_hours_worked=8.0,
+                approved_night_diff=0, scheduled_minutes=480, work_type="REG", day_type=day_type,
+                late_minutes=30, undertime_minutes=0,
+            )
+
+        totals = calculate_employee_cutoff_totals(
+            employee_ids=[employee_id],
+            attendance=[fact(date(2026, 11, 26), "REG"), fact(date(2026, 11, 27), "LOC")],
+            leaves=[], overtime=[], official_business=[], exceptions=[],
+            period_start=date(2026, 11, 21), period_end=date(2026, 12, 5),
+        )[0]
+
+        self.assertEqual(totals.regular_minutes, 450)
+        self.assertEqual(totals.special_day_minutes, 480)
+        self.assertEqual(totals.nonworking_day_worked_minutes, 480)
+        self.assertEqual(totals.required_work_minutes, 480)

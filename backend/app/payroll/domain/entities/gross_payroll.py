@@ -77,7 +77,7 @@ class CutoffEmployeeTime:
     required_work_minutes: int = 0
     incomplete_time_source_count: int = 0
     disqualified_holiday_minutes: int = 0
-
+    nonworking_day_worked_minutes: int = 0
 
 @dataclass(frozen=True)
 class CutoffPayrollData:
@@ -369,7 +369,7 @@ def calculate_gross_pay(
                 "SPECIAL_DAY",
                 "HOLIDAY",
             )
-        )
+        ) - max(time.nonworking_day_worked_minutes, 0)
         unpaid_minutes = max(
             0,
             max(time.required_work_minutes, 0)

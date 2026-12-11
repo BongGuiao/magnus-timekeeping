@@ -715,6 +715,7 @@ class SqlAlchemyPayrollRepository:
                     required_work_minutes=result.required_work_minutes,
                     incomplete_time_source_count=result.incomplete_time_source_count,
                     disqualified_holiday_minutes=result.disqualified_holiday_minutes,
+                    nonworking_day_worked_minutes=result.nonworking_day_worked_minutes,
                 )
                 for result in result_models
             )
