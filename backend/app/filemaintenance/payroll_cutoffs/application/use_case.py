@@ -14,6 +14,7 @@ from app.attendance.application.use_case import (
     resolve_schedule_day,
 )
 from app.attendance.domain.worked_minutes import (
+    net_worked_minutes,
     official_business_meal_break_minutes,
     payroll_undertime_minutes,
     requires_scheduled_work,
@@ -241,6 +242,53 @@ def _validate_period(start: date, end: date) -> None:
 
 def _payroll_undertime_minutes(record: AttendanceModel) -> int:
     return payroll_undertime_minutes(record.undertime_minutes, record.punch_metadata)
+
+
+def _effective_approved_hours(record: AttendanceModel) -> float | None:
+    """Approved hours, or net punched hours for completed records saved without them."""
+    if record.approved_hours_worked is not None or record.is_absent:
+        return record.approved_hours_worked
+    minutes = net_worked_minutes(
+        record.corrected_clock_in_at or record.clock_in_at,
+        record.corrected_clock_out_at or record.clock_out_at,
+        record.punch_metadata,
+    )
+    return None if minutes is None else minutes / 60
+
+
+async def _with_fallback_schedule_templates(session, rows):
+    """Resolve the schedule template for attendance saved without one."""
+    resolved = []
+    templates: dict[UUID, tuple[int | None, ScheduleSegmentModel | None]] = {}
+    for row in rows:
+        record, employee_id, required_minutes, meal_rule = row
+        if record.schedule_template_id is not None or required_minutes is not None:
+            resolved.append(row)
+            continue
+        template_id = None
+        saved = ((record.punch_metadata or {}).get("schedule_context") or {}).get("schedule_template_id")
+        if saved:
+            try:
+                template_id = UUID(str(saved))
+            except ValueError:
+                template_id = None
+        if template_id is None:
+            template_id = (await resolve_schedule_day(session, employee_id, record.work_date)).schedule_template_id
+        if template_id is not None and template_id not in templates:
+            template = await session.get(ScheduleTemplateModel, template_id)
+            segment = await session.scalar(
+                select(ScheduleSegmentModel).where(
+                    ScheduleSegmentModel.schedule_template_id == template_id,
+                    ScheduleSegmentModel.break_slot == "MEAL_BREAK",
+                    ScheduleSegmentModel.segment_type == "UNPAID_BREAK",
+                ).limit(1)
+            )
+            templates[template_id] = (template.required_minutes if template else None, segment)
+        if template_id is None:
+            resolved.append(row)
+        else:
+            resolved.append((record, employee_id, *templates[template_id]))
+    return resolved
 
 
 def _leave_overlaps_period(start: date, end: date):
@@ -992,6 +1040,7 @@ class CalculateEmployeeCutoffResultsUseCase:
                     )
                 )
                 attendance_rows = attendance_result.all()
+                attendance_rows = await _with_fallback_schedule_templates(session, attendance_rows)
                 incentive_statement = select(
                         EarlyOutIncentiveApplicationModel.attendance_record_id,
                         EarlyOutIncentiveApplicationModel.approved_minutes,
@@ -1017,7 +1066,7 @@ class CalculateEmployeeCutoffResultsUseCase:
                         employee_id=employee_id,
                         work_date=record.work_date,
                         is_absent=record.is_absent,
-                        approved_hours_worked=record.approved_hours_worked,
+                        approved_hours_worked=_effective_approved_hours(record),
                         approved_night_diff=record.approved_night_diff,
                         scheduled_minutes=required_minutes or 0,
                         work_type=record.work_type,

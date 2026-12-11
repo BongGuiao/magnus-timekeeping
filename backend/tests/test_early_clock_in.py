@@ -512,6 +512,7 @@ class EarlyClockInUseCaseTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result.action, "clock_out")
         self.assertEqual(open_attendance.clock_out_at, self.now.astimezone(timezone.utc))
+        self.assertEqual(open_attendance.approved_hours_worked, 21)
 
     async def test_unassigned_employee_keeps_existing_behavior(self):
         self.now -= timedelta(hours=2)

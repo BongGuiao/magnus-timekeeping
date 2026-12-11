@@ -1,13 +1,19 @@
 import unittest
 from dataclasses import replace
 from datetime import date, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import create_engine, select, text
 
 from app.filemaintenance.leaves.infrastructure.leave_records_db_model import LeaveApplicationModel
-from app.filemaintenance.payroll_cutoffs.application.use_case import _leave_overlaps_period
+from app.filemaintenance.payroll_cutoffs.application.use_case import (
+    _effective_approved_hours,
+    _leave_overlaps_period,
+    _with_fallback_schedule_templates,
+)
 from app.filemaintenance.payroll_cutoffs.domain.entities.employee_cutoff_result import (
     AttendanceFact,
     ExceptionFact,
@@ -833,3 +839,53 @@ class EmployeeCutoffCalculationTests(unittest.TestCase):
 
         self.assertEqual(totals[0].regular_minutes, 0)
         self.assertEqual(totals[0].incomplete_time_source_count, 1)
+
+
+class AttendanceSourceFallbackTests(unittest.IsolatedAsyncioTestCase):
+    def _record(self, **values):
+        timezone = ZoneInfo("Asia/Manila")
+        defaults = dict(
+            id=uuid4(), work_date=date(2026, 11, 24), is_absent=False, approved_hours_worked=None,
+            clock_in_at=datetime(2026, 11, 24, 8, 52, tzinfo=timezone),
+            clock_out_at=datetime(2026, 11, 24, 18, 1, tzinfo=timezone),
+            corrected_clock_in_at=None, corrected_clock_out_at=None, schedule_template_id=None,
+            punch_metadata={"break_calculation": {"net_nonpayable_minutes": 60}},
+        )
+        defaults.update(values)
+        return SimpleNamespace(**defaults)
+
+    def test_completed_punches_without_approved_hours_use_net_punched_hours(self) -> None:
+        self.assertAlmostEqual(_effective_approved_hours(self._record()), 489 / 60)
+        self.assertEqual(_effective_approved_hours(self._record(approved_hours_worked=7.5)), 7.5)
+        self.assertIsNone(_effective_approved_hours(self._record(clock_out_at=None)))
+        self.assertIsNone(_effective_approved_hours(self._record(is_absent=True)))
+
+    async def test_attendance_without_template_uses_saved_schedule_context(self) -> None:
+        template_id = uuid4()
+        employee_id = uuid4()
+        record = self._record(punch_metadata={"schedule_context": {"schedule_template_id": str(template_id)}})
+        session = SimpleNamespace(
+            get=AsyncMock(return_value=SimpleNamespace(required_minutes=480)),
+            scalar=AsyncMock(return_value=None),
+        )
+        with patch(
+            "app.filemaintenance.payroll_cutoffs.application.use_case.resolve_schedule_day",
+            AsyncMock(),
+        ) as resolve:
+            rows = await _with_fallback_schedule_templates(session, [(record, employee_id, None, None)])
+        self.assertEqual(rows, [(record, employee_id, 480, None)])
+        resolve.assert_not_awaited()
+
+    async def test_attendance_without_saved_template_uses_schedule_assignment(self) -> None:
+        template_id = uuid4()
+        record = self._record(punch_metadata={})
+        session = SimpleNamespace(
+            get=AsyncMock(return_value=SimpleNamespace(required_minutes=480)),
+            scalar=AsyncMock(return_value=None),
+        )
+        with patch(
+            "app.filemaintenance.payroll_cutoffs.application.use_case.resolve_schedule_day",
+            AsyncMock(return_value=SimpleNamespace(schedule_template_id=template_id)),
+        ):
+            rows = await _with_fallback_schedule_templates(session, [(record, uuid4(), None, None)])
+        self.assertEqual(rows[0][2], 480)

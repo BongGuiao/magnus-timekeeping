@@ -1733,6 +1733,10 @@ class ClockAttendanceUseCase(BaseUseCase[ClockAttendanceOutputDTO]):
                     "net_nonpayable_minutes": net_nonpayable_minutes,
                     "undertime_excludes_break_excess": True,
                 }
+                existing.approved_hours_worked = max(
+                    0,
+                    int((now_utc - to_utc(actual_clock_in)).total_seconds() // 60) - net_nonpayable_minutes,
+                ) / 60
                 clock_out_meta = dict(input_dto.punch_metadata or {})
                 if clock_out_geofence is not None:
                     clock_out_meta["geofence_validation"] = clock_out_geofence
