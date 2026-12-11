@@ -24,6 +24,7 @@ from app.attendance.infrastructure.db_model import (
 )
 from app.attendance.infrastructure.attendance_merge_queries import not_merged_source
 from app.attendance.infrastructure.correction_db_model import AttendanceCorrectionModel
+from app.attendance.infrastructure.incentive_db_model import EarlyOutIncentiveApplicationModel
 from app.attendance.application.correction_finalization import require_resolved_punches
 from app.auth.infrastructure.approval_routing_model import ApprovalRouteModel
 from app.auth.infrastructure.db_model import UserModel
@@ -132,6 +133,14 @@ def _pending_org_approval_deadline_scope(
             )),
         ),
         (
+            "incentive.approve_team", "early_out_incentive",
+            exists(select(EarlyOutIncentiveApplicationModel.id).where(
+                EarlyOutIncentiveApplicationModel.id == route.resource_id,
+                EarlyOutIncentiveApplicationModel.status == "PENDING",
+                EarlyOutIncentiveApplicationModel.is_active.is_(True),
+            )),
+        ),
+        (
             "schedule.approve_emergency", "emergency_schedule_request",
             exists(select(EmergencyScheduleRequestModel.id).where(
                 EmergencyScheduleRequestModel.id == route.resource_id,
@@ -170,9 +179,9 @@ async def list_attendance_workflow_deadlines(
     actor_id = UUID(str(claims["sub"]))
     authorization = await authorization_use_case.execute(actor_id)
     required = (
-        {"overtime.approve_team", "leave.approve_team", "official_business.approve_team", "attendance.read_team", "schedule.approve_emergency", "attendance.approve_corrections_team"}
+        {"overtime.approve_team", "leave.approve_team", "official_business.approve_team", "attendance.read_team", "schedule.approve_emergency", "attendance.approve_corrections_team", "incentive.approve_team"}
         if scope == "team" else
-        {"overtime.submit_own", "leave.submit", "official_business.submit_own", "attendance.read_own", "schedule.request_emergency", "attendance.correct_own"}
+        {"overtime.submit_own", "leave.submit", "official_business.submit_own", "attendance.read_own", "schedule.request_emergency", "attendance.correct_own", "incentive.submit_own"}
     )
     if not required.intersection(authorization.permission_codes):
         raise HTTPException(status_code=403, detail="You do not have permission to view these attendance deadlines.")

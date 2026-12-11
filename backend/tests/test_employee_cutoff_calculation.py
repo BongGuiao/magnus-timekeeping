@@ -280,6 +280,48 @@ class EmployeeCutoffCalculationTests(unittest.TestCase):
         self.assertEqual(totals[0].night_regular_minutes, 450)
         self.assertEqual(totals[0].ordinary_ot_minutes, 60)
 
+    def test_approved_incentive_excuses_late_and_undertime_up_to_approved_minutes(self) -> None:
+        employee_id = uuid4()
+
+        def totals_for(waived: int):
+            return calculate_employee_cutoff_totals(
+                employee_ids=[employee_id],
+                attendance=[
+                    AttendanceFact(
+                        employee_id=employee_id,
+                        work_date=date(2026, 10, 1),
+                        is_absent=False,
+                        approved_hours_worked=6.5,
+                        approved_night_diff=0,
+                        scheduled_minutes=480,
+                        work_type="REG",
+                        day_type="REG",
+                        late_minutes=30,
+                        undertime_minutes=60,
+                        incentive_waived_minutes=waived,
+                    )
+                ],
+                leaves=[],
+                overtime=[],
+                official_business=[],
+                exceptions=[],
+                period_start=date(2026, 10, 1),
+                period_end=date(2026, 10, 15),
+            )[0]
+
+        full = totals_for(90)
+        self.assertEqual((full.regular_minutes, full.late_minutes, full.undertime_minutes), (480, 0, 0))
+        self.assertEqual(full.incentive_waived_minutes, 90)
+
+        # Excused minutes are capped at the approved amount; undertime is excused before late.
+        partial = totals_for(70)
+        self.assertEqual((partial.late_minutes, partial.undertime_minutes), (20, 0))
+        self.assertEqual(partial.regular_minutes, 460)
+        self.assertEqual(partial.incentive_waived_minutes, 70)
+
+        none = totals_for(0)
+        self.assertEqual((none.regular_minutes, none.incentive_waived_minutes), (390, 0))
+
     def test_schedule_credited_day_splits_work_leave_and_official_business(self) -> None:
         employee_id = uuid4()
         timezone = ZoneInfo("Asia/Manila")

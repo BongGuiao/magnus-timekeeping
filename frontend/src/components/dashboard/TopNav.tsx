@@ -95,6 +95,7 @@ export type NavView =
   | 'overtime-application'
   | 'rest-day-application'
   | 'official-business'
+  | 'early-out-incentive'
   | 'change-password'
   | 'reset-password'
   | 'database-backup'
@@ -212,6 +213,7 @@ const viewIcons: Partial<Record<NavView, LucideIcon>> = {
   'overtime-application': Clock3,
   'rest-day-application': Clock3,
   'official-business': BriefcaseBusiness,
+  'early-out-incentive': Gift,
 }
 
 const labelIcons: Record<string, LucideIcon> = {
@@ -393,6 +395,7 @@ const additionalViewLabels: Partial<Record<NavView, string>> = {
   'overtime-application': 'Overtime Application',
   'rest-day-application': 'Rest-Day Work',
   'official-business': 'Official Business',
+  'early-out-incentive': 'Early-Out Incentive',
 }
 
 export function getNavViewLabel(view: NavView) {

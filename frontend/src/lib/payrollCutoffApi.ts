@@ -62,6 +62,7 @@ export interface EmployeeCutoffResult {
   night_regular_minutes: number
   night_ot_minutes: number
   official_business_minutes: number
+  incentive_waived_minutes?: number
   exception_count: number
   payroll_status: string
   calculated_at: string | null

@@ -31,6 +31,7 @@ const HEADERS = [
   'Night regular (hours)',
   'Night OT (hours)',
   'Official business (hours)',
+  'Incentive excused (hours)',
   'Exceptions',
   'Payroll status',
 ]
@@ -84,6 +85,7 @@ export function payrollCutoffResultsCsv(
       hours(result.night_regular_minutes),
       hours(result.night_ot_minutes),
       hours(result.official_business_minutes),
+      hours(result.incentive_waived_minutes ?? 0),
       String(result.exception_count),
       result.payroll_status,
     ]),

@@ -484,23 +484,23 @@ test('Employee without module rights sees no restricted actions, metrics, or pan
   assert.ok(!correctionsOnly.overview.props.reviews.some((item) => item.id === 'leave'))
 })
 
-test('employee approvers can open assigned reviews without leaving another employee panel open', async () => {
-  const render = dashboard('employee', [...employeePermissions, ...permissions])
-  const expected = ['review-leave', 'review-invalid', 'review-overtime', 'review-ob', 'review-correction', 'review-offline']
-  assert.deepEqual(
-    Array.from(render().overview.props.reviews.filter((item) => item.id.startsWith('review-')), (item) => item.id),
-    expected,
-  )
-  render().overview.props.reviews.find((item) => item.id === 'balances').onClick()
-  assert.ok(find(render().tree, (node) => node.props?.id === 'employee-balances'))
-  for (const id of expected) {
-    render().overview.props.reviews.find((item) => item.id === id).onClick()
-    await new Promise((resolve) => setImmediate(resolve))
-    assert.equal(find(render().tree, (node) => node.props?.id === 'employee-balances'), null)
-    assert.deepEqual(Array.from(render().overview.props.reviews.filter((item) => item.open), (item) => item.id), [id])
+test('employee mode hides team reviews even with approval permissions and retains own payroll', () => {
+  const { overview } = dashboard('employee', [...employeePermissions, ...permissions], false, undefined, {}, 'EMPLOYEE')()
+  assert.equal(overview.props.reviews.some((item) => item.id.startsWith('review-')), false)
+  assert.ok(overview.props.reviews.some((item) => item.id === 'payroll'))
+})
+
+test('supervisor and HR admin dashboards retain permitted team reviews', () => {
+  for (const [role, code, admin, expected] of [
+    ['supervisor', 'SUPERVISOR', false, ['leave', 'invalid', 'overtime', 'ob', 'correction', 'offline']],
+    ['administrator', 'HR_ADMIN', true, ['assigned-leave', 'invalid', 'overtime', 'ob', 'correction', 'offline']],
+    ['administrator', 'HR_ADMIN', false, ['assigned-leave', 'invalid', 'overtime', 'ob', 'correction', 'offline']],
+  ]) {
+    const { overview } = dashboard(role, [...permissions, 'attendance.read_org'], admin, undefined, {}, code)()
+    for (const id of expected) {
+      assert.ok(overview.props.reviews.some((item) => item.id === id), `${code}: ${id}`)
+    }
   }
-  render().overview.props.reviews.find((item) => item.id === 'balances').onClick()
-  assert.deepEqual(Array.from(render().overview.props.reviews.filter((item) => item.open), (item) => item.id), ['balances'])
 })
 
 test('routing alert lookup is available to HR and employee request owners', () => {
@@ -558,7 +558,7 @@ test('approval panels do not present a failed load as zero pending or an empty s
   assert.ok(!overtimeHtml.includes('0 pending'))
   assert.ok(!overtimeHtml.includes('There are no pending'))
   let index = 0
-  const values = [[], {}, false, null, 'Request failed', null]
+  const values = [[], {}, {}, false, null, 'Request failed', null]
   const OfficialBusiness = load(join('components', 'dashboard', 'OfficialBusinessApprovalsPanel.tsx'), {
     react: { ...React, useEffect() {}, useState: () => [values[index++], () => {}] },
     '../common/AttendanceDeadlines': deadlines,

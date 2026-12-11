@@ -21,6 +21,7 @@ ORG_UNIT_MANAGER_APPROVAL_PERMISSIONS = frozenset({
     "overtime.approve_team",
     "leave.approve_team",
     "official_business.approve_team",
+    "incentive.approve_team",
     "schedule.approve_emergency",
     "attendance.approve_corrections_team",
     "attendance.read_team",

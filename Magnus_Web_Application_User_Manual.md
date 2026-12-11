@@ -124,6 +124,24 @@ The request covers the complete clock-in-to-clock-out interval without break ded
 
 Deploy the backend and web changes together: older web versions submit elapsed minutes and may be rejected by the updated backend. Existing requests keep their saved minutes; when editing an older draft, use the calculated minutes if prompted.
 
+### 2.6a Apply for an early-out incentive
+
+Use this when you finished your job order early and clocked out before your scheduled end. Clock in and out as usual; the incentive is filed afterwards.
+
+1. On Dashboard choose **Apply for Early-Out Incentive** (web), or **Early-out incentive** in the mobile menu. Only completed, valid, unlocked attendance days with late or undertime minutes are listed.
+
+2. Select the day, then enter the **Job order reference** and **Accomplishment remarks**. Both are required. The late and undertime minutes come from the attendance record and cannot be edited. Submit for approval.
+
+3. The application goes to your org-unit approver. HR Admin can also review it company-wide; nobody can approve their own application. Approvers approve the full amount or reject with a reason.
+
+4. When approved, payroll excuses that day's late and undertime, so you are credited the full required hours with no deduction. The attendance record keeps the original times and minutes. The excused minutes are capped at the amount approved: if the attendance is later corrected and the late or undertime increases, the extra minutes are still deducted unless a new incentive is filed and approved. Only approvals made before the cutoff's attendance deadline count for that payroll.
+
+5. A pending application can be cancelled from your history. Filing and cancelling follow the cutoff filing deadline, and approval follows the approval deadline.
+
+The payroll cutoff results show the excused time in **Incentive excused (hours)**. Recalculate open cutoff results after approvals to include them.
+
+Deployment: apply `backend/sql/20261211_early_out_incentive_applications.sql` (or Alembic revision `e5f7a9b1c3d5`) before deploying the backend, then deploy the web and a new mobile build.
+
 ### 2.7 Request a missing-punch correction
 
 1. On Dashboard choose + Apply for Attendance Correction. Select the work date, load the attendance and review the existing recorded punches.
@@ -146,7 +164,7 @@ Select a column heading to sort the candidate list; select it again to reverse t
 
 An assignment appears starting 15 calendar days before its six-month date and remains until its employment type is changed to `REGULAR` or it is no longer active and current. Use **Refresh** after updating an assignment. The six-month date uses calendar months, with month-end dates adjusted to the last day of the target month.
 
-Each HR Admin sees one in-app reminder per Philippine calendar day when candidates exist and they open or refresh the dashboard. Select **Dismiss reminder** to hide that day's reminder; the candidate list stays available. A dashboard left open refreshes on a new day and window focus. There is no email or push notification when the dashboard is closed.
+The **Regularization candidates** count in the review queue shows how many assignments need review; there is no separate daily reminder banner, email or push notification.
 
 ### 2.9 Return an approved leave application
 
@@ -180,7 +198,7 @@ The selected reviewer is saved at submission. Later org-chart changes do not aut
 
 ### 3.2 Review requests
 
-1. Sign in with the assigned approver account. On Dashboard, open the relevant team review: Leave, Overtime, Official business, Attendance corrections or Invalid attendance, as available.
+1. Sign in with the assigned approver account and select an available Supervisor or HR Admin dashboard view. On Dashboard, open the relevant team review: Leave, Overtime, Official business, Early-out incentives, Attendance corrections or Invalid attendance, as available. Team reviews do not appear in Employee view; Payroll Review there remains available for your own payroll.
 
 For **Offline attendance review**, HR Admins can review other employees' pending events; org-unit approvers see only employees currently routed to them by the organization hierarchy. Nobody may approve their own punch. Identify the employee by code and user ID; a missing employee link is shown as **Unavailable**.
 

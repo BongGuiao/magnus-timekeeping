@@ -15,6 +15,7 @@ from app.attendance.application.use_case import (
 )
 from app.attendance.domain.worked_minutes import (
     official_business_meal_break_minutes,
+    payroll_undertime_minutes,
     requires_scheduled_work,
 )
 from app.attendance.infrastructure.db_model import (
@@ -23,6 +24,7 @@ from app.attendance.infrastructure.db_model import (
     OvertimeApplicationModel,
     PunchExceptionModel,
 )
+from app.attendance.infrastructure.incentive_db_model import EarlyOutIncentiveApplicationModel
 from app.attendance.infrastructure.attendance_merge_queries import not_merged_source
 from app.auth.infrastructure.db_model import UserModel
 from app.core.generics.mapper import GenericMapper
@@ -238,17 +240,7 @@ def _validate_period(start: date, end: date) -> None:
 
 
 def _payroll_undertime_minutes(record: AttendanceModel) -> int:
-    break_calculation = (record.punch_metadata or {}).get("break_calculation") or {}
-    if (
-        isinstance(break_calculation, dict)
-        and break_calculation.get("undertime_excludes_break_excess", False)
-    ):
-        excess = break_calculation.get(
-            "excess_minutes_break",
-            break_calculation.get("excess_undertime_minutes", 0),
-        )
-        return record.undertime_minutes + int(excess or 0)
-    return record.undertime_minutes
+    return payroll_undertime_minutes(record.undertime_minutes, record.punch_metadata)
 
 
 def _leave_overlaps_period(start: date, end: date):
@@ -999,6 +991,27 @@ class CalculateEmployeeCutoffResultsUseCase:
                         not_merged_source(),
                     )
                 )
+                attendance_rows = attendance_result.all()
+                incentive_statement = select(
+                        EarlyOutIncentiveApplicationModel.attendance_record_id,
+                        EarlyOutIncentiveApplicationModel.approved_minutes,
+                ).where(
+                        EarlyOutIncentiveApplicationModel.attendance_record_id.in_(
+                            [record.id for record, *_ in attendance_rows]
+                        ),
+                        EarlyOutIncentiveApplicationModel.status == "APPROVED",
+                        EarlyOutIncentiveApplicationModel.is_active.is_(True),
+                )
+                if cutoff.attendance_deadline is not None:
+                        incentive_statement = incentive_statement.where(
+                            EarlyOutIncentiveApplicationModel.approved_at <= cutoff.attendance_deadline
+                        )
+                incentive_minutes = {
+                        attendance_id: approved_minutes or 0
+                        for attendance_id, approved_minutes in (
+                            await session.execute(incentive_statement)
+                        ).all()
+                } if attendance_rows else {}
                 attendance_facts = [
                     AttendanceFact(
                         employee_id=employee_id,
@@ -1027,9 +1040,10 @@ class CalculateEmployeeCutoffResultsUseCase:
                             )
                             == "SCHEDULE_CREDITED"
                         ),
+                        incentive_waived_minutes=incentive_minutes.get(record.id, 0),
                     )
                     for record, employee_id, required_minutes, meal_rule
-                    in attendance_result.all()
+                    in attendance_rows
                 ]
 
                 leave_statement = select(LeaveApplicationModel).where(
@@ -1402,6 +1416,7 @@ class CalculateEmployeeCutoffResultsUseCase:
                 result.disqualified_holiday_minutes = total.disqualified_holiday_minutes
                 result.exception_count = total.exception_count
                 result.incomplete_time_source_count = total.incomplete_time_source_count
+                result.incentive_waived_minutes = total.incentive_waived_minutes
                 result.employee_confirmation_status = "PENDING"
                 result.supervisor_status = "PENDING"
                 result.hr_status = "PENDING"

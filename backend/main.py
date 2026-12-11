@@ -11,6 +11,7 @@ from app.backup.router import router as backup_router
 from app.enrollment.infrastructure.router import router as enrollment_router
 from app.attendance.infrastructure.router import router as attendance_router
 from app.attendance.infrastructure.official_business_router import router as official_business_router
+from app.attendance.infrastructure.incentive_router import router as incentive_router
 from app.filemaintenance.companies.infrastructure.router import router as companies_router
 from app.filemaintenance.org_unit.infrastructure.router import router as org_units_router
 from app.filemaintenance.operational_groups.infrastructure.router import router as operational_groups_router
@@ -109,6 +110,7 @@ app.include_router(mobile_update_router)
 app.include_router(backup_router)
 app.include_router(enrollment_router)
 app.include_router(official_business_router)
+app.include_router(incentive_router)
 app.include_router(attendance_router)
 app.include_router(companies_router)
 app.include_router(org_units_router)

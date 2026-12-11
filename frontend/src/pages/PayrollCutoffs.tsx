@@ -644,6 +644,7 @@ export default function PayrollCutoffs({ employeeName, onNavigate, onLoggedOut }
                       <th className="px-3 py-3">Night regular (hours)</th>
                       <th className="px-3 py-3">Night OT (hours)</th>
                       <th className="px-3 py-3">Official business (hours)</th>
+                      <th className="px-3 py-3">Incentive excused (hours)</th>
                       <th className="px-3 py-3">Exceptions</th>
                       <th className="px-3 py-3">Payroll</th>
                     </tr>
@@ -678,6 +679,7 @@ export default function PayrollCutoffs({ employeeName, onNavigate, onLoggedOut }
                         <td className="px-3 py-3">{formatMinutesAsHours(result.night_regular_minutes)}</td>
                         <td className="px-3 py-3">{formatMinutesAsHours(result.night_ot_minutes)}</td>
                         <td className="px-3 py-3">{formatMinutesAsHours(result.official_business_minutes)}</td>
+                        <td className="px-3 py-3">{formatMinutesAsHours(result.incentive_waived_minutes ?? 0)}</td>
                         <td className="px-3 py-3">{result.exception_count}</td>
                         <td className="px-3 py-3">{result.payroll_status}</td>
                       </tr>

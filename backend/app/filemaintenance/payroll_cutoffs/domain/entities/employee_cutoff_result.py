@@ -38,6 +38,22 @@ class AttendanceFact:
     clock_out_at: datetime | None = None
     schedule_credited: bool = False
     meal_break_minutes: int = 0
+    incentive_waived_minutes: int = 0
+
+
+def excused_late_and_undertime(
+    late_minutes: int, undertime_minutes: int, waived_minutes: int,
+) -> tuple[int, int, int]:
+    """Apply approved early-out incentive minutes to undertime first, then late.
+
+    Returns the remaining late and undertime minutes and the minutes actually excused.
+    """
+    late = max(late_minutes, 0)
+    undertime = max(undertime_minutes, 0)
+    remaining = max(waived_minutes, 0)
+    undertime_excused = min(undertime, remaining)
+    late_excused = min(late, remaining - undertime_excused)
+    return late - late_excused, undertime - undertime_excused, undertime_excused + late_excused
 
 
 @dataclass(frozen=True)
@@ -143,6 +159,7 @@ class EmployeeCutoffTotals:
     disqualified_holiday_minutes: int = 0
     exception_count: int = 0
     incomplete_time_source_count: int = 0
+    incentive_waived_minutes: int = 0
 
     @property
     def scheduled_days(self) -> Decimal:
@@ -203,6 +220,7 @@ class EmployeeCutoffResultEntity:
     double_holiday_rest_ot_minutes: int = 0
     special_rest_minutes: int = 0
     special_rest_ot_minutes: int = 0
+    incentive_waived_minutes: int = 0
 
 
 def _hours_to_minutes(hours: float | None) -> int:
@@ -324,6 +342,9 @@ def calculate_employee_cutoff_totals(
         if current is None:
             continue
         requires_work = requires_scheduled_work(record.work_type, record.day_type)
+        late_minutes, undertime_minutes, excused_minutes = excused_late_and_undertime(
+            record.late_minutes, record.undertime_minutes, record.incentive_waived_minutes,
+        )
         worked_minutes = 0
         if requires_work:
             current.scheduled_dates.add(record.work_date)
@@ -345,7 +366,7 @@ def calculate_employee_cutoff_totals(
             )
             if worked_minutes > 0:
                 _add_classified_minutes(current, worked_minutes, record.work_type, record.day_type)
-            if record.late_minutes == 0 and record.undertime_minutes == 0 and worked_minutes > 0:
+            if late_minutes == 0 and undertime_minutes == 0 and worked_minutes > 0:
                 current.present_dates.add(record.work_date)
         elif record.is_absent:
             if requires_work:
@@ -361,8 +382,8 @@ def calculate_employee_cutoff_totals(
             elif requires_work:
                 worked_minutes = scheduled_work_minutes(
                     record.scheduled_minutes,
-                    record.late_minutes,
-                    record.undertime_minutes,
+                    late_minutes,
+                    undertime_minutes,
                     record.work_type,
                     record.day_type,
                 ) or 0
@@ -374,8 +395,10 @@ def calculate_employee_cutoff_totals(
                 0 if is_rest else min(night_minutes, worked_minutes) if requires_work else night_minutes
             )
         if not record.schedule_credited and record.work_type.upper() != "REST":
-            current.late_minutes += max(record.late_minutes, 0)
-            current.undertime_minutes += max(record.undertime_minutes, 0)
+            current.late_minutes += late_minutes
+            current.undertime_minutes += undertime_minutes
+            if not record.is_absent:
+                current.incentive_waived_minutes += excused_minutes
         coverage = shift_coverage(
             work_date=record.work_date,
             expected_clock_in_at=record.expected_clock_in_at,

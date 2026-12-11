@@ -41,12 +41,13 @@ import WorkHoursCard from '../components/dashboard/WorkHoursCard'
 import RecentAttendanceTable from '../components/dashboard/RecentAttendanceTable'
 import OvertimeApprovalsPanel from '../components/dashboard/OvertimeApprovalsPanel'
 import OfficialBusinessApprovalsPanel from '../components/dashboard/OfficialBusinessApprovalsPanel'
+import IncentiveApprovalsPanel from '../components/dashboard/IncentiveApprovalsPanel'
 import SupervisorAttendanceLocationsPanel from '../features/attendance/SupervisorAttendanceLocationsPanel'
 import OfflineAttendanceReviewPanel from '../features/attendance/OfflineAttendanceReviewPanel'
 import UnresolvedAttendanceApprovals from '../features/attendance/UnresolvedAttendanceApprovals'
 import AttendanceExceptionsPanel from '../features/attendance/AttendanceExceptionsPanel'
 import HRPunchEditPanel from '../features/attendance/HRPunchEditPanel'
-import RegularizationDashboard, { RegularizationNotice, useRegularizationDashboard } from '../features/employees/RegularizationDashboard'
+import RegularizationDashboard, { useRegularizationDashboard } from '../features/employees/RegularizationDashboard'
 import LeaveApprovalReversal from '../features/employees/LeaveApprovalReversal'
 import {
   AnnouncementsCard,
@@ -201,6 +202,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
   const canReviewTeamAttendance = hasPermission('attendance.read_team')
   const canReviewTeamOvertime = hasPermission('overtime.approve_team') || isHrAdminDashboard
   const canReviewTeamOfficialBusiness = hasPermission('official_business.approve_team')
+  const canReviewIncentives = hasPermission('incentive.approve_team') || isHrAdminDashboard
   const canReadOrgAttendance = hasPermission('attendance.read_org')
   const canResolveAttendanceExceptions = role === 'administrator'
     && roleCode === 'HR_ADMIN' && canReadOrgAttendance
@@ -279,6 +281,8 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
   const [isOvertimeApprovalPanelOpen, setIsOvertimeApprovalPanelOpen] = useState(false)
   const [isOfficialBusinessPanelOpen, setIsOfficialBusinessPanelOpen] = useState(false)
   const [pendingOfficialBusinessCount, setPendingOfficialBusinessCount] = useState<number | null>(null)
+  const [isIncentivePanelOpen, setIsIncentivePanelOpen] = useState(false)
+  const [pendingIncentiveCount, setPendingIncentiveCount] = useState<number | null>(null)
   const [savingOvertimeRequestId, setSavingOvertimeRequestId] = useState<string | null>(null)
   const showEmployeeAttendance = role === 'employee'
   const isTeamDashboard = role === 'supervisor' || role === 'manager'
@@ -1035,6 +1039,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     setIsPendingListOpen(false)
     setIsOvertimeApprovalPanelOpen(false)
     setIsOfficialBusinessPanelOpen(false)
+    setIsIncentivePanelOpen(false)
     setIsCorrectionApprovalOpen(false)
   }
 
@@ -1115,6 +1120,11 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     open: isOfficialBusinessPanelOpen,
     onClick: () => toggleTeamReview(isOfficialBusinessPanelOpen, () => setIsOfficialBusinessPanelOpen(true)),
   })
+  if (canReviewIncentives) teamReviews.push({
+    id: 'incentive', label: 'Early-out incentives', value: pendingIncentiveCount ?? '—',
+    open: isIncentivePanelOpen,
+    onClick: () => toggleTeamReview(isIncentivePanelOpen, () => setIsIncentivePanelOpen(true)),
+  })
   if (hasPermission('attendance.approve_corrections_team')) teamReviews.push({
     id: 'correction', label: 'Attendance corrections', value: pendingCorrectionCount ?? '—',
     open: isCorrectionApprovalOpen, controls: 'supervisor-attendance-corrections',
@@ -1189,6 +1199,10 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     id: 'ob', label: 'File Official Business', open: false,
     onClick: () => onNavigate?.('official-business'),
   })
+  if (hasPermission('incentive.submit_own')) employeeActions.push({
+    id: 'incentive', label: 'Apply for Early-Out Incentive', open: false,
+    onClick: () => onNavigate?.('early-out-incentive'),
+  })
   if (hasPermission('payroll.read_own')) employeeActions.push({
     id: 'payroll', label: 'Payroll Review', open: false,
     onClick: () => onNavigate?.('payroll-review'),
@@ -1212,10 +1226,6 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     id: 'updates', label: 'Holidays & announcements', open: employeePanel === 'updates', controls: 'employee-updates',
     onClick: () => toggleEmployeePanel('updates'),
   })
-  employeeActions.push(...teamReviews
-    .filter((item) => ['leave', 'invalid', 'overtime', 'ob', 'correction', 'offline'].includes(item.id))
-    .map((item) => ({ ...item, id: `review-${item.id}`, label: `Review ${item.label}` })))
-
   const adminMetrics: TeamOverviewItem[] = visibleMetrics
     .filter((metric) => !['Pending Leave', 'Invalid Attendance'].includes(metric.label))
     .map((metric) => {
@@ -1247,19 +1257,21 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     open: adminPanel === 'invalid-attendance',
     onClick: () => toggleTeamReview(adminPanel === 'invalid-attendance', () => setAdminPanel('invalid-attendance')),
   })
+  const adminReviewItems: TeamOverviewItem[] = teamReviews
+    .filter((item) => ['overtime', 'ob', 'incentive', 'leave', 'correction'].includes(item.id))
+    .map((item) => item.id === 'leave'
+      ? { ...item, id: 'assigned-leave', label: 'Assigned leave approvals' }
+      : item)
   if (isAdmin) {
-    const adminReviewItems: TeamOverviewItem[] = teamReviews
-      .filter((item) => ['overtime', 'ob', 'leave', 'correction'].includes(item.id))
-      .map((item) => item.id === 'leave'
-        ? { ...item, id: 'assigned-leave', label: 'Assigned leave approvals' }
-        : item)
     adminReviewItems.push({
       id: 'devices', label: 'Devices',
       value: isLoadingDevices ? '…' : deviceError ? 'Unavailable' : hasLoadedDevices ? pendingDevices.length : '—',
       open: isPendingListOpen,
       onClick: () => toggleTeamReview(isPendingListOpen, () => setIsPendingListOpen(true)),
     })
-    adminReviewItems.push(...teamReviews.filter((item) => item.id === 'offline'))
+  }
+  adminReviewItems.push(...teamReviews.filter((item) => item.id === 'offline'))
+  if (isAdmin) {
     if (canResolveAttendanceExceptions) {
       const deviceIndex = adminReviewItems.findIndex((item) => item.id === 'devices')
       adminReviewItems.splice(deviceIndex < 0 ? adminReviewItems.length : deviceIndex, 0, {
@@ -1275,8 +1287,8 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
         ),
       })
     }
-    adminReviews.push(...adminReviewItems)
   }
+  adminReviews.push(...adminReviewItems)
   if (canResolveAttendanceExceptions) adminReviews.push({
     id: 'attendance-exceptions', label: 'Resolve Attendance Exceptions',
     open: isAttendanceExceptionsOpen, controls: 'hr-attendance-exceptions',
@@ -1314,8 +1326,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
         ) : role === 'employee' ? (
           <TeamOverview role="employee" employeeName={employeeName} metrics={employeeMetrics} reviews={employeeActions} />
         ) : (
-          <TeamOverview role="administrator" employeeName={employeeName} metrics={adminMetrics} reviews={adminReviews}
-            reviewNotice={isHrAdminDashboard ? <RegularizationNotice state={regularization} /> : undefined} />
+          <TeamOverview role="administrator" employeeName={employeeName} metrics={adminMetrics} reviews={adminReviews} />
         )}
 
         {isAbsenceAlertsOpen && (
@@ -1451,6 +1462,12 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
         {canReviewTeamOfficialBusiness && (isTeamDashboard || isOfficialBusinessPanelOpen) && (
           <div hidden={isTeamDashboard && !isOfficialBusinessPanelOpen}>
             <OfficialBusinessApprovalsPanel onPendingCountChange={setPendingOfficialBusinessCount} />
+          </div>
+        )}
+
+        {canReviewIncentives && (isTeamDashboard || isHrAdminDashboard || isIncentivePanelOpen) && (
+          <div hidden={!isIncentivePanelOpen}>
+            <IncentiveApprovalsPanel onPendingCountChange={setPendingIncentiveCount} />
           </div>
         )}
 

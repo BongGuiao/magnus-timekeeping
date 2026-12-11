@@ -44,6 +44,21 @@ def official_business_meal_break_minutes(
     return max(0, scheduled_minutes - max(required_minutes, 0))
 
 
+def payroll_undertime_minutes(undertime_minutes: int, punch_metadata: dict[str, Any] | None) -> int:
+    """Undertime as payroll deducts it, including break excess when it was kept out of undertime."""
+    break_calculation = (punch_metadata or {}).get("break_calculation") or {}
+    if (
+        isinstance(break_calculation, dict)
+        and break_calculation.get("undertime_excludes_break_excess", False)
+    ):
+        excess = break_calculation.get(
+            "excess_minutes_break",
+            break_calculation.get("excess_undertime_minutes", 0),
+        )
+        return undertime_minutes + int(excess or 0)
+    return undertime_minutes
+
+
 def requires_scheduled_work(work_type: str, day_type: str) -> bool:
     return (
         work_type.upper() != "REST"
