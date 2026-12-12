@@ -101,6 +101,7 @@ export type NavView =
   | 'database-backup'
   | 'kiosk-devices'
   | 'mobile-devices'
+  | 'help'
 
 const companySetupTabViews: NavView[] = [
   'companies',
@@ -379,6 +380,7 @@ function findNavLabel(links: NavLink[], view: NavView): string | undefined {
 const additionalViewLabels: Partial<Record<NavView, string>> = {
   enrollment: 'Enrollment',
   'change-password': 'Change Password',
+  help: 'Help',
   'reset-password': 'Reset Password',
   'database-backup': 'Database Backup',
   'payroll-compensation': 'Compensation',
@@ -868,6 +870,19 @@ export default function TopNav({ activeView, onNavigate, onSignOut, employeeCsvA
                   >
                     Change Password
                   </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => { sessionStorage.removeItem('help_section'); navigateTo('help') }}
+                    aria-current={activeView === 'help' ? 'page' : undefined}
+                    className={`block w-full rounded-md px-3 py-2 text-left text-sm font-semibold transition ${
+                      activeView === 'help'
+                        ? 'bg-indigo-50 text-indigo-700'
+                        : 'text-slate-900 hover:bg-slate-50'
+                    }`}
+                  >
+                    Help
+                  </button>
                   {canResetPasswords && (
                     <button
                       type="button"
@@ -944,6 +959,19 @@ export default function TopNav({ activeView, onNavigate, onSignOut, employeeCsvA
                       }`}
                     >
                       Change Password
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => { sessionStorage.removeItem('help_section'); navigateTo('help') }}
+                      aria-current={activeView === 'help' ? 'page' : undefined}
+                      className={`block w-full rounded-md px-3 py-2 text-left text-sm font-semibold transition ${
+                        activeView === 'help'
+                          ? 'bg-indigo-50 text-indigo-700'
+                          : 'text-slate-900 hover:bg-slate-50'
+                      }`}
+                    >
+                      Help
                     </button>
                     {canResetPasswords && (
                       <button

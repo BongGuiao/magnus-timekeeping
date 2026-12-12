@@ -85,6 +85,8 @@ services:
       - ELASTICSEARCH_URL=http://elasticsearch:9200
       - REQUEST_LOGGING_ENABLED=true
       - REQUEST_LOG_DIRECTORY=/var/log/magnus
+      # Payslips in the native mobile app; set MOBILE_PAYSLIP_ENABLED=true in .env and recreate web (docker compose up -d web).
+      - MOBILE_PAYSLIP_ENABLED=${MOBILE_PAYSLIP_ENABLED:-false}
     env_file:
       - .env
     depends_on:

@@ -17,6 +17,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react'
+import HelpLink from '../../help/HelpLink'
 import TopNav, { type NavView } from '../../../components/dashboard/TopNav'
 import { useCompanySetupSelection } from '../../../hooks/useCompanySetupSelection'
 import { hasPermission } from '../../../types/role'
@@ -612,7 +613,7 @@ export default function StatutorySchedulesPage({
       <main className="w-full space-y-5 px-4 py-6 sm:px-6 lg:px-8">
         <header>
           <p className="text-xs font-bold uppercase tracking-wide text-indigo-600">Payroll setup</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">Statutory Setup</h1>
+          <h1 className="mt-1 flex items-center gap-2 text-2xl font-bold tracking-tight text-slate-900">Statutory Setup <HelpLink section="13" onNavigate={onNavigate} /></h1>
           <p className="mt-1 max-w-3xl text-sm text-slate-600">
             Manage effective-dated contribution and withholding-tax tables. Schedules start as drafts; activation requires a complete bracket range.
             No official rate data is preloaded. Active schedules are used by payroll calculations, so verify each schedule against its official source before activation.

@@ -243,3 +243,75 @@ code {
   padding: 4px 8px;
   background: var(--code-bg);
 }
+
+@media print {
+  @page {
+    size: A4;
+    margin: 10mm;
+  }
+
+  body.payslip-printing #root,
+  body.payslip-printing .no-print {
+    display: none !important;
+  }
+
+  body.payslip-printing * {
+    visibility: hidden;
+  }
+
+  body.payslip-printing .payslip-document,
+  body.payslip-printing .payslip-document * {
+    visibility: visible;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  body.payslip-printing .payslip-overlay,
+  body.payslip-printing .payslip-print-root {
+    position: static;
+    overflow: visible;
+    background: none;
+    padding: 0;
+    box-shadow: none;
+    max-width: none;
+  }
+
+  body.payslip-printing .payslip-document {
+    width: 100%;
+    max-width: none;
+    padding: 0;
+  }
+
+  body.help-printing .no-print {
+    display: none !important;
+  }
+
+  body.help-printing * {
+    visibility: hidden;
+  }
+
+  body.help-printing .help-document,
+  body.help-printing .help-document * {
+    visibility: visible;
+  }
+
+  body.help-printing .help-document {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+  }
+
+  body.help-printing .help-document h2,
+  body.help-printing .help-document h3 {
+    break-after: avoid;
+  }
+
+  body.help-printing .help-document table,
+  body.help-printing .help-document blockquote {
+    break-inside: avoid;
+  }
+}

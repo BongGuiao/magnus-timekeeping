@@ -4,7 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "sync-manual": "node scripts/sync-manual.mjs",
+    "predev": "node scripts/sync-manual.mjs",
     "dev": "vite",
+    "prebuild": "node scripts/sync-manual.mjs",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "test:overtime-period": "node --test tests/overtimePeriod.test.cjs",

@@ -39,6 +39,7 @@ function harness(check) {
     react: hooks,
     '../components/common/AttendanceDeadlines': { __esModule: true, default: () => null },
     '../components/dashboard/TopNav': { __esModule: true, default: () => null },
+    '../features/help/HelpLink': { __esModule: true, default: () => null },
     '../hooks/useLogout': { useLogout: () => ({ logout() {} }) },
     '../lib/employeeRelatedApi': { fetchCurrentEmploymentAssignments: async () => [{ company_id: 'company', primary_location_id: 'location' }] },
     '../lib/leaveApi': {

@@ -1,8 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Calculator, RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Calculator, FileText, RefreshCw } from 'lucide-react'
 import type { PayrollUseCases } from '../application/useCases'
 import type { GrossPayRun, PayrollCutoffOption, PayrollEmployeeOption } from '../domain/payroll'
 import { payrollComponentLabels } from '../domain/payroll'
+import { fetchEmployeePayslip } from '../infrastructure/payslipApi'
+import PayslipModal from './PayslipView'
+import HelpLink from '../../help/HelpLink'
+import type { NavView } from '../../../components/dashboard/TopNav'
 
 interface Props {
   payrollGroupLabel: string
@@ -14,6 +18,7 @@ interface Props {
   useCases: PayrollUseCases
   canApprovePayroll: boolean
   canUnlockPayroll: boolean
+  onNavigate?: (view: NavView) => void
 }
 
 const selectClass = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100'
@@ -54,6 +59,7 @@ export default function GrossPayCalculation({
   useCases,
   canApprovePayroll,
   canUnlockPayroll,
+  onNavigate,
 }: Props) {
   const [run, setRun] = useState<GrossPayRun | null>(null)
   const [loading, setLoading] = useState(false)
@@ -61,6 +67,11 @@ export default function GrossPayCalculation({
   const [finalizationAction, setFinalizationAction] = useState<'approve' | 'unlock' | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [payslipEmployeeId, setPayslipEmployeeId] = useState<string | null>(null)
+  const loadPayslip = useCallback(
+    () => fetchEmployeePayslip(selectedCutoffId, payslipEmployeeId ?? ''),
+    [selectedCutoffId, payslipEmployeeId],
+  )
 
   useEffect(() => {
     let current = true
@@ -143,7 +154,7 @@ export default function GrossPayCalculation({
         <p className="text-xs font-bold uppercase tracking-wide text-indigo-600">Payroll processing</p>
         <div className="mt-1 flex flex-wrap items-end justify-between gap-4">
           <div className="min-w-64 flex-1">
-            <h2 className="text-xl font-bold text-slate-900">Payroll calculation</h2>
+            <h2 className="flex items-center gap-2 text-xl font-bold text-slate-900">Payroll calculation <HelpLink section="15.1" onNavigate={onNavigate} /></h2>
             <p className="mt-1 text-sm text-slate-500">{payrollGroupLabel}. Calculate, review, and finalize gross-to-net payroll for a cutoff.</p>
             <label className="mt-4 block max-w-xl text-xs font-bold uppercase tracking-wide text-slate-500">
               Payroll cutoff
@@ -260,6 +271,7 @@ export default function GrossPayCalculation({
                       <th className="px-5 py-3">Net pay</th>
                       <th className="px-5 py-3">Status</th>
                       <th className="px-5 py-3">Calculation details</th>
+                      <th className="px-5 py-3">Payslip</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -500,6 +512,19 @@ export default function GrossPayCalculation({
                               </details>
                             )}
                           </td>
+                          <td className="px-5 py-4">
+                            {result.netAmount === null ? (
+                              <span className="text-xs text-slate-400">—</span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setPayslipEmployeeId(result.employeeId)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                              >
+                                <FileText className="h-3.5 w-3.5" /> Payslip
+                              </button>
+                            )}
+                          </td>
                         </tr>
                       )
                     })}
@@ -509,6 +534,9 @@ export default function GrossPayCalculation({
             )}
           </section>
         </>
+      )}
+      {payslipEmployeeId && selectedCutoffId && (
+        <PayslipModal load={loadPayslip} onClose={() => setPayslipEmployeeId(null)} onNavigate={onNavigate} />
       )}
     </div>
   )

@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import AttendanceDeadlines from '../components/common/AttendanceDeadlines'
+import HelpLink from '../features/help/HelpLink'
 import TopNav from '../components/dashboard/TopNav'
 import type { NavView } from '../components/dashboard/TopNav'
 import { useLogout } from '../hooks/useLogout'
@@ -217,7 +218,7 @@ export default function LeaveApplication({ employeeName, previewOnly = false, on
         <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="text-xs font-bold uppercase tracking-wide text-indigo-600">Employee self-service</p>
-            <h1 className="mt-1 text-2xl font-extrabold text-slate-900">Apply for Leave</h1>
+            <h1 className="mt-1 flex items-center gap-2 text-2xl font-extrabold text-slate-900">Apply for Leave <HelpLink section="2.5" onNavigate={onNavigate} /></h1>
             <p className="mt-1 text-sm text-slate-500">
               Leave duration is calculated from your schedule. Your application is saved as a draft.
             </p>

@@ -236,8 +236,8 @@ class EmployeeCutoffCalculationTests(unittest.TestCase):
         )
 
         self.assertEqual(len(totals), 1)
-        self.assertEqual(totals[0].scheduled_days, 2)
-        self.assertEqual(totals[0].required_work_minutes, 960)
+        self.assertEqual(totals[0].scheduled_days, 3)
+        self.assertEqual(totals[0].required_work_minutes, 1050)
         self.assertEqual(totals[0].paid_days, 2)
         self.assertEqual(totals[0].regular_minutes, 468)
         self.assertEqual(totals[0].absence_minutes, 480)
@@ -913,3 +913,30 @@ class NonworkingDayWorkedMinutesTests(unittest.TestCase):
         self.assertEqual(totals.special_day_minutes, 480)
         self.assertEqual(totals.nonworking_day_worked_minutes, 480)
         self.assertEqual(totals.required_work_minutes, 480)
+
+
+class LeaveDayRequiredMinutesTests(unittest.TestCase):
+    def test_leave_day_without_attendance_counts_as_required_work(self) -> None:
+        employee_id = uuid4()
+        timezone = ZoneInfo("Asia/Manila")
+        totals = calculate_employee_cutoff_totals(
+            employee_ids=[employee_id],
+            attendance=[AttendanceFact(
+                employee_id=employee_id, work_date=date(2026, 10, 6), is_absent=False, approved_hours_worked=7.6,
+                approved_night_diff=0, scheduled_minutes=480, work_type="REG", day_type="REG",
+                late_minutes=25, undertime_minutes=0,
+            )],
+            leaves=[LeaveFact(
+                employee_id=employee_id,
+                start_at=datetime(2026, 10, 12, 8, tzinfo=timezone),
+                end_at=datetime(2026, 10, 12, 17, tzinfo=timezone),
+                paid_minutes=480, unpaid_minutes=0,
+                days=(LeaveDayFact(leave_date=date(2026, 10, 12), paid_minutes=480, unpaid_minutes=0),),
+            )],
+            overtime=[], official_business=[], exceptions=[],
+            period_start=date(2026, 10, 1), period_end=date(2026, 10, 15),
+        )[0]
+
+        self.assertEqual(totals.required_work_minutes, 960)
+        self.assertEqual(totals.scheduled_days, 2)
+        self.assertEqual(totals.regular_minutes + totals.paid_leave_minutes, 935)

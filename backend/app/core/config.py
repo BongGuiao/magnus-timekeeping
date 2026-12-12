@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     MOBILE_IOS_LATEST_VERSION: str = ""
     MOBILE_IOS_UPDATE_URL: str = ""
     MOBILE_IOS_RELEASE_NOTES: str = ""
+    # Shows payslips in the native mobile app; read at startup, so restart the backend after changing.
+    MOBILE_PAYSLIP_ENABLED: bool = False
 
     # Face recognition: maximum embedding distance accepted as the same person (lower is stricter)
     FACE_MATCH_THRESHOLD: float = 0.5

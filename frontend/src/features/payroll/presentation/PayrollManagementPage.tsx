@@ -283,6 +283,7 @@ export default function PayrollManagementPage({
                 useCases={useCases}
                 canApprovePayroll={canApprovePayroll}
                 canUnlockPayroll={canUnlockPayroll}
+                onNavigate={onNavigate}
               />
             )}
             {(activeView === 'payroll-benefits' || activeView === 'payroll-deductions') && (

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { LoaderCircle, Send, Trophy } from 'lucide-react'
 import AttendanceDeadlines from '../components/common/AttendanceDeadlines'
+import HelpLink from '../features/help/HelpLink'
 import TopNav from '../components/dashboard/TopNav'
 import type { NavView } from '../components/dashboard/TopNav'
 import { useLogout } from '../hooks/useLogout'
@@ -127,7 +128,7 @@ export default function EarlyOutIncentive({ employeeName, previewOnly = false, o
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="text-xs font-bold uppercase tracking-wide text-indigo-600">Employee self-service</p>
-            <h1 className="mt-1 text-2xl font-extrabold text-slate-900">Early-Out Incentive</h1>
+            <h1 className="mt-1 flex items-center gap-2 text-2xl font-extrabold text-slate-900">Early-Out Incentive <HelpLink section="2.6a" onNavigate={onNavigate} /></h1>
             <p className="mt-2 text-sm text-slate-500">
               Finished your job order early? File for the day so your late and undertime are excused once approved.
             </p>

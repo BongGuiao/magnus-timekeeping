@@ -56,6 +56,8 @@ The top navigation contains Dashboard, Timekeeping, Reports, People, Settings an
 
 For company-scoped setup and payroll, select the intended company in the top navigation. In payroll management, also select the payroll group. Confirm these selections before saving or calculating. Open modules appear as workspace tabs; Dashboard stays available.
 
+Open **Help** from the account menu (the ⋮ button beside Sign Out, also available on narrow screens) to read this manual inside the application. Help shows only the sections relevant to your roles and permissions: employees see getting started and self-service (including viewing payslips), approvers also see approver workflows, and HR and system administrators see the full manual. Use the search box to filter sections by keyword, the contents list to jump to a section, and **Print / Save as PDF** to print the displayed sections. A small **?** button on pages such as leave, overtime, official business, early-out incentive, payroll cutoffs, Attendance Detail, payroll calculation, payslips and statutory setup opens Help at the matching section.
+
 > Times may be displayed in Philippine time. Payroll cutoff deadline inputs use the browser’s local time: verify your computer time zone and the displayed deadlines before saving.
 
 ## 2. Employee self-service
@@ -379,7 +381,9 @@ For first/second cutoff timing, the cutoff designation must be set explicitly. N
 
 4. Open Reports > Attendance Detail, select the cutoff, and review the underlying records and cutoff status. The Leave, Overtime & OB column includes leave applications even when separate daily leave records are unavailable; in that case, the displayed daily minutes are prorated estimates. Make necessary corrections and recalculate time totals before finalization. A cutoff results CSV contains time totals, not monetary payroll.
 
-5. After the approval deadline has passed, an authorized HR user with attendance finalization permission selects Finalize attendance in Attendance Detail. The cutoff must have calculated attendance results. Confirm the finalization notice.
+5. After the approval deadline has passed, an authorized HR user with attendance finalization permission selects Finalize attendance in Attendance Detail. The cutoff must have calculated attendance results. If you calculated the cutoff while Attendance Detail was already open, refresh the page so the result count updates; Finalize attendance stays disabled while the selected cutoff shows 0 attendance results. Confirm the finalization notice.
+
+6. For semi-monthly payroll groups, process the first-half cutoff completely (time totals, attendance finalization and payroll calculation) before the second half, because second-half contributions depend on the first-half calculation.
 
 > Finalized attendance cannot be changed or recalculated through the normal workflow. Payroll calculation uses saved finalized cutoff results; it does not recalculate attendance. Escalate errors after finalization to authorized administrators rather than assuming a payroll unlock alone reopens attendance.
 
@@ -395,7 +399,7 @@ For first/second cutoff timing, the cutoff designation must be set explicitly. N
 
 4. Investigate every HOLD message. Typical causes include missing full-period compensation, applicable earning rules, effective statutory schedules, tax-year opening balances, approved worked minutes or required cutoff designation. Correct the actual cause and recalculate, then verify every result is READY.
 
-Monthly-rated base pay is allocated according to frequency; unpaid scheduled time can reduce it using the configured daily equivalent and standard minutes. Paid leave and approved official business count as covered scheduled time. Work on a non-working special day or regular holiday is paid through its earning rule but never offsets late, undertime or absences on scheduled workdays. Daily and hourly rates use approved time minutes. Calculations depend on the configured rules and the particular employee’s facts.
+Monthly-rated base pay is allocated according to frequency; unpaid scheduled time can reduce it using the configured daily equivalent and standard minutes. Paid leave and approved official business count as covered scheduled time. Approved leave days are always part of the scheduled time, so paid leave cannot offset late, undertime or absences on other days, and unpaid leave is deducted. Work on a non-working special day or regular holiday is paid through its earning rule but never offsets late, undertime or absences on scheduled workdays. Daily and hourly rates use approved time minutes. Calculations depend on the configured rules and the particular employee’s facts.
 
 ### 15.2 Independent approval and lock
 
@@ -406,6 +410,30 @@ Monthly-rated base pay is allocated according to frequency; unpaid scheduled tim
 3. Retain the approved review and follow the organization’s separate payment and accounting procedures. Do not assume a calculation or lock transfers money.
 
 Approval locks the cutoff against recalculation and editing. An authorized administrator with system.manage may use Unlock for correction when necessary; this is audited. Follow the organization’s controlled correction process and review finalization and downstream effects before making changes.
+
+### 15.3 View and print payslips
+
+Payslips are built from the saved payroll calculation; opening a payslip never recalculates pay.
+
+**HR (payroll.manage):**
+
+1. Open Payroll > Management > Payroll calculation and select the payroll group and cutoff.
+
+2. In the employee breakdown, choose Payslip on the employee’s row. The button appears once net pay has been calculated for that employee.
+
+3. Review the payslip: company and payroll group, cutoff code, period, pay date, employee details (government numbers show only the last four characters), time summary, earnings (basic pay, unpaid-time deduction, overtime and premiums, taxable and non-taxable allowances), deductions (SSS, PhilHealth and Pag-IBIG employee shares, withholding tax, loans with the current remaining balance, other deductions), totals and net pay. Employer contributions and non-cash benefits are shown for information only and are not deducted.
+
+4. Choose Print to print or save as PDF (A4). Only the payslip is printed. A payslip for a cutoff that is not yet approved carries a “DRAFT – not yet approved” watermark.
+
+**Employees (payroll.read_own):**
+
+1. Open Payroll Review with the Employee dashboard role.
+
+2. For an approved (locked) cutoff, choose View payslip under the cutoff, then Print if needed.
+
+Employees can see only their own payslip, and only after HR approves and locks the payroll for that cutoff. Before approval the payslip is not available to the employee. If payroll is unlocked for correction, the employee payslip becomes unavailable again until it is re-approved.
+
+**Mobile app (HR/admin):** Employees can also view their approved payslips in the Magnus Attendance mobile app under Menu > ACCOUNT > Payslips (list of approved cutoffs with pay date and net pay; tap one for the full payslip, which can be shared as text). The same approval rule applies. This is switched off by default: set `MOBILE_PAYSLIP_ENABLED=true` in the server `.env` (next to the other `MOBILE_*` settings) and restart the backend (`docker compose up -d web`; production: `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d web`). Setting it back to `false` and restarting hides the menu item on the next app refresh and blocks payslip requests from the app; web self-service is not affected.
 
 ## 16. 13th-month and off-cycle payroll
 
@@ -457,8 +485,10 @@ Use least-privilege access, avoid sharing accounts, verify recipients before dis
 
 - Calculate payroll is unavailable: check that attendance results were calculated, reviewed and finalized and that the cutoff is not locked.
 
+- Finalize attendance is unavailable: hover over the button for the reason. Usually the selected cutoff has 0 attendance results (calculate it in Payroll Cutoffs, then refresh Attendance Detail), the attendance deadline has not passed, attendance is already finalized, or your role lacks attendance finalization permission.
+
 - Approval is unavailable: check the deadline, attendance finalization, all READY results, approval permission and independent approver. Payroll cannot be approved by the person who calculated the current run.
 
 - Unexpected result after finalization: stop and escalate. Preserve the audit trail and follow the authorized correction process; do not bypass locks or directly edit database records.
 
-Period-end checklist: company and group confirmed; cutoff and deadlines confirmed; employee filings and approvals completed; routing alerts and exceptions resolved; time totals calculated and reviewed; attendance finalized; payroll calculated and all HOLDs cleared; independent approval obtained; outputs handled securely.
+Period-end checklist: company and group confirmed; cutoff and deadlines confirmed; employee filings and approvals completed; routing alerts and exceptions resolved; time totals calculated and reviewed; attendance finalized; payroll calculated and all HOLDs cleared; independent approval obtained; payslips reviewed and released; outputs handled securely.

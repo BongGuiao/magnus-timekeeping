@@ -52,6 +52,7 @@ import ResetPassword from './pages/ResetPassword'
 import DatabaseBackup from './pages/DatabaseBackup'
 import KioskDevices from './pages/KioskDevices'
 import MobileDevices from './pages/MobileDevices'
+import HelpPage from './features/help/HelpPage'
 import type { NavView } from './components/dashboard/TopNav'
 import { WorkspaceTabsProvider } from './components/dashboard/WorkspaceTabsContext'
 import ErrorBoundary from './components/common/ErrorBoundary'
@@ -80,6 +81,7 @@ const navViews: NavView[] = [
   'overtime-application', 'rest-day-application', 'official-business', 'early-out-incentive', 'change-password', 'reset-password', 'database-backup', 'my-schedule', 'schedule-uploads',
   'schedule-upload-approvals',
   'emergency-schedule-approvals',
+  'help',
 ]
 
 // Keep the workspace tab list bounded; inactive pages are unmounted below.
@@ -320,6 +322,10 @@ function App() {
 
     if (view === 'change-password') {
       return <ChangePassword employeeName={employeeName} onNavigate={navigateTo} onLoggedOut={logout} />
+    }
+
+    if (view === 'help') {
+      return <HelpPage employeeName={employeeName} onNavigate={navigateTo} onLoggedOut={logout} />
     }
 
     if (view === 'reset-password') {

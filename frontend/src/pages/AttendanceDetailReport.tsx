@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState, type FormEvent } from 'react'
 import { ClipboardList, Download, X } from 'lucide-react'
+import HelpLink from '../features/help/HelpLink'
 import TopNav from '../components/dashboard/TopNav'
 import type { NavView } from '../components/dashboard/TopNav'
 import { useLogout } from '../hooks/useLogout'
@@ -319,7 +320,7 @@ function AttendanceDetailReport({ employeeName, onNavigate, onLoggedOut }: Props
       />
       <main className="w-full px-4 py-8 sm:px-6 lg:px-8">
         <header className="mb-6">
-          <h1 className="text-2xl font-bold text-slate-900">Attendance Detail</h1>
+          <h1 className="flex items-center gap-2 text-2xl font-bold text-slate-900">Attendance Detail <HelpLink section="14" onNavigate={onNavigate} /></h1>
           <p className="mt-1 text-sm text-slate-600">
             Review scheduled workdays, punches, leave, overtime, night differential, and official business.
           </p>

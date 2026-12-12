@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowDown, ArrowUp, Calculator, ChevronsUpDown, Download, Eye, Pencil, Plus, Search } from 'lucide-react'
+import HelpLink from '../features/help/HelpLink'
 import TopNav from '../components/dashboard/TopNav'
 import type { NavView } from '../components/dashboard/TopNav'
 import { useLogout } from '../hooks/useLogout'
@@ -395,7 +396,7 @@ export default function PayrollCutoffs({ employeeName, onNavigate, onLoggedOut }
     <div className="min-h-screen bg-slate-50">
       <TopNav employeeName={employeeName} activeView="payroll-cutoffs" onNavigate={onNavigate} onSignOut={logout} />
       <main className="w-full space-y-3 px-4 py-6 sm:px-6 lg:px-8">
-        {!isFormOpen && <p className="text-xs text-slate-500">Schedule payroll periods, pay dates, and review deadlines by payroll group.</p>}
+        {!isFormOpen && <div className="flex items-center gap-2"><p className="text-xs text-slate-500">Schedule payroll periods, pay dates, and review deadlines by payroll group.</p><HelpLink section="10.2" onNavigate={onNavigate} /><HelpLink section="14" onNavigate={onNavigate} /></div>}
 
         {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</p>}
         {!isFormOpen && success && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{success}</p>}

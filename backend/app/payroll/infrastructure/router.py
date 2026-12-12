@@ -1,10 +1,10 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Literal, NoReturn
+from typing import Annotated, Any, Literal, NoReturn
 from uuid import UUID
 
 from elasticsearch import AsyncElasticsearch
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import and_, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -17,6 +17,7 @@ from app.auth.infrastructure.dependencies import (
     get_current_user_claims,
     require_permission,
 )
+from app.core.config import settings
 from app.core.generics.mapper import ResponseEnvelope
 from app.core.generics.uow import GenUnitOfWork, get_unit_of_work
 from app.filemaintenance.companies.application.use_case import ListCompaniesUseCase
@@ -41,7 +42,9 @@ from app.payroll.domain.entities.gross_payroll import (
     PayrollCutoffLockState,
     ThirteenthMonthRun,
 )
+from app.payroll.application.payslip import build_payslip
 from app.payroll.infrastructure.dependencies import get_payroll_use_cases
+from app.payroll.infrastructure.payslip_repository import SqlAlchemyPayslipRepository
 from app.payroll.infrastructure.db_model import PayrollSystemParametersModel
 
 payroll_manage_router = APIRouter(
@@ -977,3 +980,76 @@ async def list_my_gross_pay_results(
         status="success",
         data=await use_cases.list_my_gross_pay_results(_get_actor_id(claims)),
     )
+
+def _payslip_repository(uow: GenUnitOfWork = Depends(get_unit_of_work)) -> SqlAlchemyPayslipRepository:
+    return SqlAlchemyPayslipRepository(uow)
+
+
+@payroll_manage_router.get(
+    "/payslip",
+    response_model=ResponseEnvelope[dict[str, Any]],
+    description="Payslip for any employee with calculated net pay. Unapproved payroll is flagged as draft.",
+)
+async def get_employee_payslip(
+    cutoff_id: UUID,
+    employee_id: UUID,
+    claims: dict[str, Any] = Depends(get_current_user_claims),
+    repository: SqlAlchemyPayslipRepository = Depends(_payslip_repository),
+):
+    _get_actor_id(claims)
+    try:
+        source = await repository.load_source(cutoff_id, employee_id)
+        payslip = build_payslip(source, self_service=False)
+    except LookupError as error:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+    return ResponseEnvelope(status="success", data=payslip)
+
+
+def _ensure_mobile_payslip_allowed(attendance_client: str | None) -> None:
+    if (attendance_client or "").strip().lower() == "native" and not settings.MOBILE_PAYSLIP_ENABLED:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Payslips are not available in the mobile app.",
+        )
+
+
+@payroll_employee_router.get(
+    "/payslip/mine/available",
+    response_model=ResponseEnvelope[list[dict[str, Any]]],
+    dependencies=[Depends(require_permission("payroll.read_own"))],
+    description="The signed-in employee's approved payslips, newest first.",
+)
+async def list_my_payslips(
+    claims: dict[str, Any] = Depends(get_current_user_claims),
+    repository: SqlAlchemyPayslipRepository = Depends(_payslip_repository),
+    attendance_client: Annotated[str | None, Header(alias="X-Attendance-Client")] = None,
+):
+    _ensure_mobile_payslip_allowed(attendance_client)
+    employee_id = await repository.employee_id_for_user(_get_actor_id(claims))
+    if employee_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No employee record is linked to this account.")
+    return ResponseEnvelope(status="success", data=await repository.list_available(employee_id))
+
+
+@payroll_employee_router.get(
+    "/payslip/mine",
+    response_model=ResponseEnvelope[dict[str, Any]],
+    dependencies=[Depends(require_permission("payroll.read_own"))],
+    description="The signed-in employee's own payslip; available only after payroll is approved.",
+)
+async def get_my_payslip(
+    cutoff_id: UUID,
+    claims: dict[str, Any] = Depends(get_current_user_claims),
+    repository: SqlAlchemyPayslipRepository = Depends(_payslip_repository),
+    attendance_client: Annotated[str | None, Header(alias="X-Attendance-Client")] = None,
+):
+    _ensure_mobile_payslip_allowed(attendance_client)
+    employee_id = await repository.employee_id_for_user(_get_actor_id(claims))
+    if employee_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No employee record is linked to this account.")
+    try:
+        source = await repository.load_source(cutoff_id, employee_id)
+        payslip = build_payslip(source, self_service=True)
+    except LookupError as error:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+    return ResponseEnvelope(status="success", data=payslip)

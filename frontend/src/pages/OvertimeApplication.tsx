@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import AttendanceDeadlines from '../components/common/AttendanceDeadlines'
 import DateTimeFields from '../components/common/DateTimeFields'
 import { Clock3, LoaderCircle, Send } from 'lucide-react'
+import HelpLink from '../features/help/HelpLink'
 import TopNav from '../components/dashboard/TopNav'
 import type { NavView } from '../components/dashboard/TopNav'
 import { useLogout } from '../hooks/useLogout'
@@ -192,7 +193,7 @@ export default function OvertimeApplication({ employeeName, previewOnly = false,
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="text-xs font-bold uppercase tracking-wide text-indigo-600">Employee self-service</p>
-            <h1 className="mt-1 text-2xl font-extrabold text-slate-900">Overtime Applications</h1>
+            <h1 className="mt-1 flex items-center gap-2 text-2xl font-extrabold text-slate-900">Overtime Applications <HelpLink section="2.3" onNavigate={onNavigate} /></h1>
             <p className="mt-2 text-sm text-slate-500">Request calculated overtime from completed attendance within your current payroll cutoff. All times are shown in Philippine time.</p>
           </div>
           <button type="button" onClick={() => onNavigate?.('dashboard')} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700">Back to dashboard</button>

@@ -9,6 +9,8 @@ import {
 } from '../lib/payrollCutoffApi'
 import type { EmployeeCutoffResult } from '../lib/payrollCutoffApi'
 import { getSelectedDashboardRole } from '../types/role'
+import { fetchMyPayslip } from '../features/payroll/infrastructure/payslipApi'
+import PayslipModal from '../features/payroll/presentation/PayslipView'
 
 interface Props {
   employeeName: string
@@ -23,7 +25,7 @@ function formatMinutes(minutes: number) {
   })} hr`
 }
 
-function ResultTable({ rows }: { rows: EmployeeCutoffResult[] }) {
+function ResultTable({ rows, onViewPayslip }: { rows: EmployeeCutoffResult[]; onViewPayslip?: (cutoffId: string) => void }) {
   if (rows.length === 0) {
     return <p className="px-5 py-6 text-sm text-slate-500">No payroll calculations to review.</p>
   }
@@ -72,6 +74,15 @@ function ResultTable({ rows }: { rows: EmployeeCutoffResult[] }) {
                   </p>
                   {row.period_start && row.period_end && (
                     <p className="text-[11px] text-slate-500">{row.period_start} → {row.period_end}</p>
+                  )}
+                  {onViewPayslip && row.cutoff_locked_at && (
+                    <button
+                      type="button"
+                      onClick={() => onViewPayslip(row.cutoff_id)}
+                      className="mt-2 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                    >
+                      View payslip
+                    </button>
                   )}
                 </td>
                 <td className="px-3 py-3">{row.scheduled_days.toLocaleString()}</td>
@@ -133,6 +144,8 @@ export default function PayrollResultsReview({ employeeName, onNavigate, onLogge
   const [selectedGroup, setSelectedGroup] = useState('all')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [payslipCutoffId, setPayslipCutoffId] = useState<string | null>(null)
+  const loadPayslip = useCallback(() => fetchMyPayslip(payslipCutoffId ?? ''), [payslipCutoffId])
 
   const cutoffs = Array.from(
     new Map(
@@ -253,9 +266,15 @@ export default function PayrollResultsReview({ employeeName, onNavigate, onLogge
             </div>
           </div>
           {loading ? <p role="status" className="px-5 py-6 text-xs text-slate-500">Loading results…</p> : (
-            <ResultTable rows={filteredResults} />
+            <ResultTable
+              rows={filteredResults}
+              onViewPayslip={reportScope === 'own' ? setPayslipCutoffId : undefined}
+            />
           )}
         </section>
+        {payslipCutoffId && (
+          <PayslipModal load={loadPayslip} onClose={() => setPayslipCutoffId(null)} onNavigate={onNavigate} />
+        )}
       </main>
     </div>
   )

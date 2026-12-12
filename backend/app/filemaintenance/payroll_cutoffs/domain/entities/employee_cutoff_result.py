@@ -498,6 +498,13 @@ def calculate_employee_cutoff_totals(
             paid = sum(day.paid_minutes for day in included_days)
             unpaid = sum(day.unpaid_minutes for day in included_days)
             current.paid_leave_dates.update(day.leave_date for day in included_days if day.paid_minutes > 0)
+            if not leave.carry_forward:
+                # A leave day without attendance is still a scheduled workday.
+                for day in included_days:
+                    leave_day_minutes = max(day.paid_minutes, 0) + max(day.unpaid_minutes, 0)
+                    if leave_day_minutes > 0 and day.leave_date not in current.scheduled_minutes_by_date:
+                        current.scheduled_dates.add(day.leave_date)
+                        current.scheduled_minutes_by_date[day.leave_date] = leave_day_minutes
         elif leave.carry_forward:
             paid = leave.paid_minutes
             unpaid = leave.unpaid_minutes
