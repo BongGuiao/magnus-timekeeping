@@ -1,6 +1,7 @@
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from app.payroll.application.statutory_schedule_inputs import (
     ContributionBracketInput,
@@ -20,6 +21,8 @@ from app.payroll.domain.entities.statutory_schedules import (
     validate_schedule_values,
     validate_withholding_tax_bracket_values,
 )
+
+MANILA_TZ = ZoneInfo("Asia/Manila")
 
 
 class StatutoryScheduleUseCases:
@@ -92,15 +95,19 @@ class StatutoryScheduleUseCases:
             ]
         )
         for other in await self._repository.list_contribution_schedules(schedule.program_code):
-            if other.id != schedule.id and other.status == "ACTIVE" and self._periods_overlap(
-                schedule.effective_from,
-                schedule.effective_to,
-                other.effective_from,
-                other.effective_to,
-            ):
-                raise ValueError("An active schedule for this program already covers these dates.")
+            self._reject_later_active(schedule, other)
         return await self._repository.set_contribution_schedule_status(
             schedule_id, "ACTIVE", actor_id
+        )
+
+    async def copy_contribution_schedule(
+        self, schedule_id: UUID, actor_id: UUID, effective_from: date | None = None
+    ) -> ContributionSchedule:
+        source = await self._repository.get_contribution_schedule(schedule_id)
+        return await self._repository.copy_contribution_schedule(
+            source_id=schedule_id,
+            effective_from=effective_from or self._default_copy_start(source.effective_to),
+            actor_id=actor_id,
         )
 
     async def retire_contribution_schedule(
@@ -202,15 +209,19 @@ class StatutoryScheduleUseCases:
             ]
         )
         for other in await self._repository.list_withholding_tax_schedules():
-            if other.id != schedule.id and other.status == "ACTIVE" and self._periods_overlap(
-                schedule.effective_from,
-                schedule.effective_to,
-                other.effective_from,
-                other.effective_to,
-            ):
-                raise ValueError("An active withholding tax schedule already covers these dates.")
+            self._reject_later_active(schedule, other)
         return await self._repository.set_withholding_tax_schedule_status(
             schedule_id, "ACTIVE", actor_id
+        )
+
+    async def copy_withholding_tax_schedule(
+        self, schedule_id: UUID, actor_id: UUID, effective_from: date | None = None
+    ) -> WithholdingTaxSchedule:
+        source = await self._repository.get_withholding_tax_schedule(schedule_id)
+        return await self._repository.copy_withholding_tax_schedule(
+            source_id=schedule_id,
+            effective_from=effective_from or self._default_copy_start(source.effective_to),
+            actor_id=actor_id,
         )
 
     async def retire_withholding_tax_schedule(
@@ -261,6 +272,35 @@ class StatutoryScheduleUseCases:
     def _require_draft(status: str) -> None:
         if status != "DRAFT":
             raise ValueError("Only draft schedules can be edited or deleted.")
+
+    @staticmethod
+    def _default_copy_start(source_effective_to: date | None) -> date:
+        if source_effective_to is not None:
+            return source_effective_to + timedelta(days=1)
+        return datetime.now(MANILA_TZ).date()
+
+    @classmethod
+    def _reject_later_active(
+        cls,
+        schedule: ContributionSchedule | WithholdingTaxSchedule,
+        other: ContributionSchedule | WithholdingTaxSchedule,
+    ) -> None:
+        if (
+            other.id != schedule.id
+            and other.status == "ACTIVE"
+            and other.effective_from >= schedule.effective_from
+            and cls._periods_overlap(
+                schedule.effective_from,
+                schedule.effective_to,
+                other.effective_from,
+                other.effective_to,
+            )
+        ):
+            raise ValueError(
+                "An active schedule starting on or after "
+                f"{schedule.effective_from.isoformat()} already exists "
+                f"({other.schedule_name}); retire it before activating this schedule."
+            )
 
     @staticmethod
     def _periods_overlap(

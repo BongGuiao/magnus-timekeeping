@@ -58,6 +58,7 @@ export interface PayrollRepository {
   createContributionSchedule(input: ContributionScheduleInput): Promise<ContributionSchedule>
   updateContributionSchedule(scheduleId: string, input: ContributionScheduleInput): Promise<ContributionSchedule>
   deleteContributionSchedule(scheduleId: string): Promise<void>
+  copyContributionSchedule(scheduleId: string, effectiveFrom?: string): Promise<ContributionSchedule>
   activateContributionSchedule(scheduleId: string): Promise<ContributionSchedule>
   retireContributionSchedule(scheduleId: string): Promise<ContributionSchedule>
   listContributionBrackets(scheduleId: string): Promise<ContributionBracket[]>
@@ -81,6 +82,7 @@ export interface PayrollRepository {
   createWithholdingTaxSchedule(input: WithholdingTaxScheduleInput): Promise<WithholdingTaxSchedule>
   updateWithholdingTaxSchedule(scheduleId: string, input: WithholdingTaxScheduleInput): Promise<WithholdingTaxSchedule>
   deleteWithholdingTaxSchedule(scheduleId: string): Promise<void>
+  copyWithholdingTaxSchedule(scheduleId: string, effectiveFrom?: string): Promise<WithholdingTaxSchedule>
   activateWithholdingTaxSchedule(scheduleId: string): Promise<WithholdingTaxSchedule>
   retireWithholdingTaxSchedule(scheduleId: string): Promise<WithholdingTaxSchedule>
   listWithholdingTaxBrackets(scheduleId: string): Promise<WithholdingTaxBracket[]>

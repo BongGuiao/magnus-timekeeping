@@ -360,6 +360,9 @@ For first/second cutoff timing, the cutoff designation must be set explicitly. N
 
 2. Create or edit draft schedules and brackets with their effective dates and official source reference. Check all brackets, shares, caps, pay frequency and timing against current official issuances and organizational policy before activation.
 
+   - To start a new rate table from an existing one, select any schedule (draft, active or retired) and click Copy to new draft. Accept or change the proposed start date (the day after the original's end date, or today if it has no end date). The copy keeps the program, settings, source reference and every bracket; edit only the rates that changed.
+   - When you activate a draft, the currently active schedule for the same program (or the active withholding tax schedule) that overlaps it is automatically ended on the day before the new start date. The confirmation message names the schedule that will be ended and the date. Activation is rejected if an active schedule already starts on or after the new start date, or if the new start date falls on or before the end of a locked payroll cutoff.
+
 3. Open Settings > Statutory Setup > Company Parameters. Review schedule assignment approval, regular-holiday attendance, 13th-month calculation and optional year-end withholding-tax reconciliation.
 
 4. Save only after authorized review. Confirm the activated schedules cover the payroll dates and frequency. Review the selected company before changing any setting.

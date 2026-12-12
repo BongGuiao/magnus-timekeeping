@@ -137,6 +137,7 @@ interface StatutoryScheduleBase {
   updatedAt: string
   updatedBy: string | null
   rowVersion: number
+  copiedFromScheduleId: string | null
 }
 
 export interface ContributionSchedule extends StatutoryScheduleBase {

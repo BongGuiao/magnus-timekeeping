@@ -1,15 +1,16 @@
 from dataclasses import asdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import wraps
 from typing import Any, Callable, Coroutine, ParamSpec, TypeVar
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.generics.uow import GenUnitOfWork
+from app.filemaintenance.payroll_cutoffs.infrastructure.db_model import PayrollCutoffModel
 from app.payroll.application.statutory_schedule_inputs import (
     ContributionBracketInput,
     WithholdingTaxBracketInput,
@@ -31,6 +32,18 @@ from app.payroll.infrastructure.db_model import (
 
 P = ParamSpec("P")
 R = TypeVar("R")
+_COPY_SUFFIX = " (copy)"
+_SCHEDULE_NAME_MAX_LENGTH = 120
+_CONTRIBUTION_BRACKET_FIELDS = tuple(
+    field for field in ContributionBracket.__dataclass_fields__ if field not in {"id", "schedule_id"}
+)
+_TAX_BRACKET_FIELDS = tuple(
+    field for field in WithholdingTaxBracket.__dataclass_fields__ if field not in {"id", "schedule_id"}
+)
+
+
+def _copy_name(name: str) -> str:
+    return name[: _SCHEDULE_NAME_MAX_LENGTH - len(_COPY_SUFFIX)].rstrip() + _COPY_SUFFIX
 
 
 def _translate_integrity_errors(
@@ -64,6 +77,7 @@ def _contribution_schedule_entity(
         updated_at=model.updated_at,
         updated_by=model.updated_by,
         row_version=model.row_version,
+        copied_from_schedule_id=getattr(model, "copied_from_schedule_id", None),
     )
 
 
@@ -110,6 +124,7 @@ def _tax_schedule_entity(model: WithholdingTaxScheduleModel) -> WithholdingTaxSc
         updated_at=model.updated_at,
         updated_by=model.updated_by,
         row_version=model.row_version,
+        copied_from_schedule_id=getattr(model, "copied_from_schedule_id", None),
     )
 
 
@@ -259,24 +274,14 @@ class SqlAlchemyStatutoryScheduleRepository:
                         for bracket in brackets
                     ]
                 )
-                overlap_query = select(StatutoryContributionScheduleModel.id).where(
-                    StatutoryContributionScheduleModel.id != schedule_id,
+                await self._require_after_locked_payroll(session, model.effective_from)
+                await self._close_active_predecessors(
+                    session,
+                    StatutoryContributionScheduleModel,
+                    model,
+                    actor_id,
                     StatutoryContributionScheduleModel.program_code == model.program_code,
-                    StatutoryContributionScheduleModel.status == "ACTIVE",
-                    or_(
-                        StatutoryContributionScheduleModel.effective_to.is_(None),
-                        StatutoryContributionScheduleModel.effective_to >= model.effective_from,
-                    ),
                 )
-                if model.effective_to is not None:
-                    overlap_query = overlap_query.where(
-                        StatutoryContributionScheduleModel.effective_from <= model.effective_to
-                    )
-                active_overlap = await session.scalar(overlap_query.limit(1))
-                if active_overlap is not None:
-                    raise ValueError(
-                        "An active schedule for this program already covers these dates."
-                    )
             elif status == "RETIRED" and model.status != "ACTIVE":
                 raise ValueError("Only active contribution schedules can be retired.")
             model.status = status
@@ -299,6 +304,45 @@ class SqlAlchemyStatutoryScheduleRepository:
                 raise LookupError("Contribution schedule not found.")
             self._require_draft(model.status)
             await session.delete(model)
+
+    @_translate_integrity_errors
+    async def copy_contribution_schedule(
+        self, *, source_id: UUID, effective_from: date, actor_id: UUID
+    ) -> ContributionSchedule:
+        async with self._uow as uow:
+            session = uow.session
+            if session is None:
+                raise RuntimeError("UnitOfWork session is not active.")
+            source = await session.get(StatutoryContributionScheduleModel, source_id)
+            if source is None:
+                raise LookupError("Contribution schedule not found.")
+            model = StatutoryContributionScheduleModel(
+                program_code=source.program_code,
+                schedule_name=_copy_name(source.schedule_name),
+                effective_from=effective_from,
+                effective_to=None,
+                source_reference=source.source_reference,
+                status="DRAFT",
+                created_by=actor_id,
+                updated_by=actor_id,
+                copied_from_schedule_id=source.id,
+            )
+            session.add(model)
+            await session.flush()
+            brackets = await session.scalars(
+                select(StatutoryContributionBracketModel)
+                .where(StatutoryContributionBracketModel.schedule_id == source_id)
+                .order_by(StatutoryContributionBracketModel.compensation_min)
+            )
+            for bracket in brackets:
+                session.add(
+                    StatutoryContributionBracketModel(
+                        schedule_id=model.id,
+                        **{name: getattr(bracket, name) for name in _CONTRIBUTION_BRACKET_FIELDS},
+                    )
+                )
+            await session.flush()
+            return _contribution_schedule_entity(model)
 
     async def list_contribution_brackets(self, schedule_id: UUID) -> list[ContributionBracket]:
         async with self._uow as uow:
@@ -500,23 +544,10 @@ class SqlAlchemyStatutoryScheduleRepository:
                         for bracket in brackets
                     ]
                 )
-                overlap_query = select(WithholdingTaxScheduleModel.id).where(
-                    WithholdingTaxScheduleModel.id != schedule_id,
-                    WithholdingTaxScheduleModel.status == "ACTIVE",
-                    or_(
-                        WithholdingTaxScheduleModel.effective_to.is_(None),
-                        WithholdingTaxScheduleModel.effective_to >= model.effective_from,
-                    ),
+                await self._require_after_locked_payroll(session, model.effective_from)
+                await self._close_active_predecessors(
+                    session, WithholdingTaxScheduleModel, model, actor_id
                 )
-                if model.effective_to is not None:
-                    overlap_query = overlap_query.where(
-                        WithholdingTaxScheduleModel.effective_from <= model.effective_to
-                    )
-                active_overlap = await session.scalar(overlap_query.limit(1))
-                if active_overlap is not None:
-                    raise ValueError(
-                        "An active withholding tax schedule already covers these dates."
-                    )
             elif status == "RETIRED" and model.status != "ACTIVE":
                 raise ValueError("Only active withholding tax schedules can be retired.")
             model.status = status
@@ -539,6 +570,46 @@ class SqlAlchemyStatutoryScheduleRepository:
                 raise LookupError("Withholding tax schedule not found.")
             self._require_draft(model.status)
             await session.delete(model)
+
+    @_translate_integrity_errors
+    async def copy_withholding_tax_schedule(
+        self, *, source_id: UUID, effective_from: date, actor_id: UUID
+    ) -> WithholdingTaxSchedule:
+        async with self._uow as uow:
+            session = uow.session
+            if session is None:
+                raise RuntimeError("UnitOfWork session is not active.")
+            source = await session.get(WithholdingTaxScheduleModel, source_id)
+            if source is None:
+                raise LookupError("Withholding tax schedule not found.")
+            model = WithholdingTaxScheduleModel(
+                schedule_name=_copy_name(source.schedule_name),
+                effective_from=effective_from,
+                effective_to=None,
+                tax_exempt_benefit_limit=source.tax_exempt_benefit_limit,
+                calculation_basis=source.calculation_basis,
+                source_reference=source.source_reference,
+                status="DRAFT",
+                created_by=actor_id,
+                updated_by=actor_id,
+                copied_from_schedule_id=source.id,
+            )
+            session.add(model)
+            await session.flush()
+            brackets = await session.scalars(
+                select(WithholdingTaxBracketModel)
+                .where(WithholdingTaxBracketModel.schedule_id == source_id)
+                .order_by(WithholdingTaxBracketModel.annual_income_min)
+            )
+            for bracket in brackets:
+                session.add(
+                    WithholdingTaxBracketModel(
+                        schedule_id=model.id,
+                        **{name: getattr(bracket, name) for name in _TAX_BRACKET_FIELDS},
+                    )
+                )
+            await session.flush()
+            return _tax_schedule_entity(model)
 
     async def list_withholding_tax_brackets(
         self, schedule_id: UUID
@@ -643,6 +714,53 @@ class SqlAlchemyStatutoryScheduleRepository:
         if model is None:
             raise LookupError("Withholding tax schedule not found.")
         self._require_draft(model.status)
+
+    @staticmethod
+    async def _require_after_locked_payroll(session: AsyncSession, effective_from: date) -> None:
+        locked_through = await session.scalar(
+            select(func.max(PayrollCutoffModel.period_end)).where(
+                or_(
+                    PayrollCutoffModel.locked_at.is_not(None),
+                    func.upper(PayrollCutoffModel.status) == "LOCKED",
+                )
+            )
+        )
+        if locked_through is not None and effective_from <= locked_through:
+            raise ValueError(
+                f"Payroll is already locked through {locked_through.isoformat()}; "
+                "the new schedule must start after it."
+            )
+
+    async def _close_active_predecessors(
+        self,
+        session: AsyncSession,
+        model_class: type[StatutoryContributionScheduleModel] | type[WithholdingTaxScheduleModel],
+        model: StatutoryContributionScheduleModel | WithholdingTaxScheduleModel,
+        actor_id: UUID,
+        *filters: Any,
+    ) -> None:
+        query = select(model_class).where(
+            model_class.id != model.id,
+            model_class.status == "ACTIVE",
+            or_(
+                model_class.effective_to.is_(None),
+                model_class.effective_to >= model.effective_from,
+            ),
+            *filters,
+        )
+        if model.effective_to is not None:
+            query = query.where(model_class.effective_from <= model.effective_to)
+        overlapping = list(await session.scalars(query.with_for_update()))
+        for other in overlapping:
+            if other.effective_from >= model.effective_from:
+                raise ValueError(
+                    "An active schedule starting on or after "
+                    f"{model.effective_from.isoformat()} already exists "
+                    f"({other.schedule_name}); retire it before activating this schedule."
+                )
+        for other in overlapping:
+            other.effective_to = model.effective_from - timedelta(days=1)
+            self._stamp_update(other, actor_id)
 
     @staticmethod
     def _stamp_update(

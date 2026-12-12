@@ -431,6 +431,10 @@ export class PayrollUseCases {
     return this.repository.deleteContributionSchedule(scheduleId)
   }
 
+  copyContributionSchedule(scheduleId: string, effectiveFrom?: string): Promise<ContributionSchedule> {
+    return this.repository.copyContributionSchedule(scheduleId, effectiveFrom)
+  }
+
   activateContributionSchedule(scheduleId: string): Promise<ContributionSchedule> {
     return this.repository.activateContributionSchedule(scheduleId)
   }
@@ -535,6 +539,10 @@ export class PayrollUseCases {
 
   deleteWithholdingTaxSchedule(scheduleId: string): Promise<void> {
     return this.repository.deleteWithholdingTaxSchedule(scheduleId)
+  }
+
+  copyWithholdingTaxSchedule(scheduleId: string, effectiveFrom?: string): Promise<WithholdingTaxSchedule> {
+    return this.repository.copyWithholdingTaxSchedule(scheduleId, effectiveFrom)
   }
 
   activateWithholdingTaxSchedule(scheduleId: string): Promise<WithholdingTaxSchedule> {

@@ -61,8 +61,15 @@ class ContributionScheduleSchema(ContributionScheduleWriteSchema):
     updated_at: datetime
     updated_by: UUID | None
     row_version: int
+    copied_from_schedule_id: UUID | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ScheduleCopySchema(BaseModel):
+    effective_from: date | None = None
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class ContributionBracketWriteSchema(BaseModel):
@@ -107,6 +114,7 @@ class WithholdingTaxScheduleSchema(WithholdingTaxScheduleWriteSchema):
     updated_at: datetime
     updated_by: UUID | None
     row_version: int
+    copied_from_schedule_id: UUID | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -297,6 +305,31 @@ async def delete_contribution_schedule(
         resource="payroll_contribution_schedule", resource_id=schedule_id,
     )
     return ResponseEnvelope(status="success", data={"deleted": True})
+
+
+@router.post(
+    "/contribution-schedules/{schedule_id}/copy",
+    response_model=ResponseEnvelope[ContributionScheduleSchema],
+    status_code=status.HTTP_201_CREATED,
+)
+async def copy_contribution_schedule(
+    schedule_id: UUID,
+    payload: ScheduleCopySchema | None = None,
+    claims: dict[str, Any] = Depends(get_current_user_claims),
+    use_cases: StatutoryScheduleUseCases = Depends(get_statutory_schedule_use_cases),
+    es_client: AsyncElasticsearch | None = Depends(get_audit_es_client),
+):
+    actor_id = _actor_id(claims)
+    result = await _execute(
+        use_cases.copy_contribution_schedule(
+            schedule_id, actor_id, payload.effective_from if payload else None
+        )
+    )
+    await _audit_change(
+        es_client, actor_id=actor_id, action="CREATE",
+        resource="payroll_contribution_schedule", resource_id=result.id, after=result,
+    )
+    return ResponseEnvelope(status="success", data=result)
 
 
 @router.post(
@@ -515,6 +548,31 @@ async def delete_withholding_tax_schedule(
         resource="payroll_withholding_tax_schedule", resource_id=schedule_id,
     )
     return ResponseEnvelope(status="success", data={"deleted": True})
+
+
+@router.post(
+    "/withholding-tax-schedules/{schedule_id}/copy",
+    response_model=ResponseEnvelope[WithholdingTaxScheduleSchema],
+    status_code=status.HTTP_201_CREATED,
+)
+async def copy_withholding_tax_schedule(
+    schedule_id: UUID,
+    payload: ScheduleCopySchema | None = None,
+    claims: dict[str, Any] = Depends(get_current_user_claims),
+    use_cases: StatutoryScheduleUseCases = Depends(get_statutory_schedule_use_cases),
+    es_client: AsyncElasticsearch | None = Depends(get_audit_es_client),
+):
+    actor_id = _actor_id(claims)
+    result = await _execute(
+        use_cases.copy_withholding_tax_schedule(
+            schedule_id, actor_id, payload.effective_from if payload else None
+        )
+    )
+    await _audit_change(
+        es_client, actor_id=actor_id, action="CREATE",
+        resource="payroll_withholding_tax_schedule", resource_id=result.id, after=result,
+    )
+    return ResponseEnvelope(status="success", data=result)
 
 
 @router.post(

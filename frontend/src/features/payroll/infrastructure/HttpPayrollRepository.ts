@@ -127,6 +127,7 @@ interface BackendSchedule {
   updated_at: string
   updated_by: string | null
   row_version: number
+  copied_from_schedule_id?: string | null
 }
 
 interface BackendContributionSchedule extends BackendSchedule {
@@ -413,6 +414,7 @@ function toContributionSchedule(schedule: BackendContributionSchedule): Contribu
     updatedAt: schedule.updated_at,
     updatedBy: schedule.updated_by,
     rowVersion: schedule.row_version,
+    copiedFromScheduleId: schedule.copied_from_schedule_id ?? null,
   }
 }
 
@@ -431,6 +433,7 @@ function toWithholdingTaxSchedule(schedule: BackendTaxSchedule): WithholdingTaxS
     updatedAt: schedule.updated_at,
     updatedBy: schedule.updated_by,
     rowVersion: schedule.row_version,
+    copiedFromScheduleId: schedule.copied_from_schedule_id ?? null,
   }
 }
 
@@ -894,6 +897,18 @@ export class HttpPayrollRepository implements PayrollRepository {
     }
   }
 
+  async copyContributionSchedule(scheduleId: string, effectiveFrom?: string): Promise<ContributionSchedule> {
+    try {
+      const response = await apiClient.post<ApiSuccessEnvelope<BackendContributionSchedule>>(
+        `/payroll/statutory/contribution-schedules/${encodeURIComponent(scheduleId)}/copy`,
+        effectiveFrom ? { effective_from: effectiveFrom } : {},
+      )
+      return toContributionSchedule(response.data.data)
+    } catch (error) {
+      return rethrowApiError(error, 'Could not copy the contribution schedule.')
+    }
+  }
+
   async activateContributionSchedule(scheduleId: string): Promise<ContributionSchedule> {
     try {
       const response = await apiClient.post<ApiSuccessEnvelope<BackendContributionSchedule>>(
@@ -1142,6 +1157,18 @@ export class HttpPayrollRepository implements PayrollRepository {
       await apiClient.delete(`/payroll/statutory/withholding-tax-schedules/${encodeURIComponent(scheduleId)}`)
     } catch (error) {
       return rethrowApiError(error, 'Could not delete the withholding-tax schedule.')
+    }
+  }
+
+  async copyWithholdingTaxSchedule(scheduleId: string, effectiveFrom?: string): Promise<WithholdingTaxSchedule> {
+    try {
+      const response = await apiClient.post<ApiSuccessEnvelope<BackendTaxSchedule>>(
+        `/payroll/statutory/withholding-tax-schedules/${encodeURIComponent(scheduleId)}/copy`,
+        effectiveFrom ? { effective_from: effectiveFrom } : {},
+      )
+      return toWithholdingTaxSchedule(response.data.data)
+    } catch (error) {
+      return rethrowApiError(error, 'Could not copy the withholding-tax schedule.')
     }
   }
 

@@ -94,6 +94,32 @@ class StatutoryScheduleUseCaseTests(unittest.IsolatedAsyncioTestCase):
 
         self.repository.set_contribution_schedule_status.assert_not_awaited()
 
+    async def test_copy_defaults_start_to_day_after_source_end(self) -> None:
+        source = schedule("ACTIVE")
+        source.effective_to = date(2026, 12, 31)
+        self.repository.get_contribution_schedule.return_value = source
+        self.repository.copy_contribution_schedule = AsyncMock(return_value=schedule())
+
+        await self.use_cases.copy_contribution_schedule(source.id, self.actor_id)
+
+        self.repository.copy_contribution_schedule.assert_awaited_once_with(
+            source_id=source.id, effective_from=date(2027, 1, 1), actor_id=self.actor_id
+        )
+
+    async def test_activation_rejects_active_schedule_starting_later(self) -> None:
+        draft = schedule()
+        later = schedule("ACTIVE", effective_from=date(2026, 6, 1))
+        self.repository.get_contribution_schedule.return_value = draft
+        self.repository.list_contribution_brackets.return_value = [
+            SimpleNamespace(bracket_number=1, compensation_min=Decimal("0"), compensation_max=None)
+        ]
+        self.repository.list_contribution_schedules.return_value = [later]
+
+        with self.assertRaisesRegex(ValueError, "starting on or after 2026-01-01"):
+            await self.use_cases.activate_contribution_schedule(draft.id, self.actor_id)
+
+        self.repository.set_contribution_schedule_status.assert_not_awaited()
+
     async def test_brackets_can_only_be_created_for_draft_schedule(self) -> None:
         active = schedule("ACTIVE")
         self.repository.get_contribution_schedule.return_value = active

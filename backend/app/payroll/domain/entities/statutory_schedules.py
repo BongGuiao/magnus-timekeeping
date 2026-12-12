@@ -41,6 +41,7 @@ class ContributionSchedule:
     updated_at: datetime
     updated_by: UUID | None
     row_version: int
+    copied_from_schedule_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,7 @@ class WithholdingTaxSchedule:
     updated_by: UUID | None
     row_version: int
     calculation_basis: Literal["ANNUAL_YTD", "SEMI_MONTHLY"] = "ANNUAL_YTD"
+    copied_from_schedule_id: UUID | None = None
 
 
 def validate_schedule_values(

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import {
   Archive,
   Check,
+  Copy,
   HeartPulse,
   House,
   Minimize2,
@@ -85,6 +86,16 @@ function amount(value: number): string {
 
 function dateRange(schedule: Schedule): string {
   return `${schedule.effectiveFrom} — ${schedule.effectiveTo ?? 'No end date'}`
+}
+
+function shiftDate(value: string, days: number): string {
+  const date = new Date(`${value}T00:00:00Z`)
+  date.setUTCDate(date.getUTCDate() + days)
+  return date.toISOString().slice(0, 10)
+}
+
+function manilaToday(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date())
 }
 
 function bracketRange(bracket: Bracket): string {
@@ -396,7 +407,48 @@ export default function StatutorySchedulesPage({
     }
   }
 
+  async function copySchedule(schedule: Schedule) {
+    const defaultStart = schedule.effectiveTo ? shiftDate(schedule.effectiveTo, 1) : manilaToday()
+    const input = window.prompt(
+      `Copy "${schedule.scheduleName}" and all its brackets to a new draft.\nStart date (YYYY-MM-DD):`,
+      defaultStart,
+    )
+    if (input === null) return
+    const effectiveFrom = input.trim() || defaultStart
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom)) {
+      setError('Enter the start date as YYYY-MM-DD.')
+      return
+    }
+    setError('')
+    try {
+      const copy = isTax
+        ? await useCases.copyWithholdingTaxSchedule(schedule.id, effectiveFrom)
+        : await useCases.copyContributionSchedule(schedule.id, effectiveFrom)
+      setSelectedId(copy.id)
+      setBrackets([])
+      resetScheduleDraft()
+      resetBracketEditor()
+      refreshData()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not copy the schedule.')
+    }
+  }
+
+  function activationMessage(schedule: Schedule): string {
+    const endDate = shiftDate(schedule.effectiveFrom, -1)
+    const closing = schedules.filter((other) =>
+      other.id !== schedule.id
+      && other.status === 'ACTIVE'
+      && other.effectiveFrom < schedule.effectiveFrom
+      && (other.effectiveTo === null || other.effectiveTo >= schedule.effectiveFrom)
+      && (schedule.effectiveTo === null || other.effectiveFrom <= schedule.effectiveTo))
+    const lines = [`Activate "${schedule.scheduleName}" from ${schedule.effectiveFrom}?`]
+    for (const other of closing) lines.push(`This will end ${other.scheduleName} on ${endDate}.`)
+    return lines.join('\n')
+  }
+
   async function changeScheduleStatus(schedule: Schedule, action: 'activate' | 'retire') {
+    if (action === 'activate' && !window.confirm(activationMessage(schedule))) return
     setError('')
     try {
       if (isTax) {
@@ -697,7 +749,7 @@ export default function StatutorySchedulesPage({
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-lg font-bold text-slate-900">{editingScheduleId ? 'Edit draft schedule' : selected ? selected.scheduleName : 'Create schedule'}</h2>
-                  {selected && <p className="mt-1 text-xs text-slate-500">Status: {selected.status} · Version {selected.rowVersion}</p>}
+                  {selected && <p className="mt-1 text-xs text-slate-500">Status: {selected.status} · Version {selected.rowVersion}{selected.copiedFromScheduleId && ` · Copied from ${schedules.find((item) => item.id === selected.copiedFromScheduleId)?.scheduleName ?? 'another schedule'}`}</p>}
                 </div>
                 {selected && (
                   <div className="flex flex-wrap gap-2">
@@ -714,6 +766,9 @@ export default function StatutorySchedulesPage({
                         </button>
                       </>
                     )}
+                    <button type="button" onClick={() => void copySchedule(selected)} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                      <Copy className="h-4 w-4" aria-hidden="true" /> Copy to new draft
+                    </button>
                     {selected.status === 'ACTIVE' && (
                       <button type="button" onClick={() => void changeScheduleStatus(selected, 'retire')} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
                         <Archive className="h-4 w-4" aria-hidden="true" /> Retire
