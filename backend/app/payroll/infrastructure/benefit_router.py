@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.audit.infrastructure.dependencies import get_audit_es_client
 from app.audit.service import log_entity_action
 from app.auth.infrastructure.dependencies import get_current_user_claims, require_permission
+from app.auth.infrastructure.hr_dashboard_access import require_hr_dashboard_access
 from app.core.generics.mapper import ResponseEnvelope
 from app.payroll.application.benefit_inputs import (
     BenefitTypeInput,
@@ -19,7 +20,11 @@ from app.payroll.application.benefit_inputs import (
     EmployeeBenefitDeductionInput,
 )
 from app.payroll.application.benefit_use_cases import BenefitUseCases
-from app.payroll.application.use_cases import PayrollUseCases, SaveOpeningYtdBalanceInput
+from app.payroll.application.use_cases import (
+    PayrollUseCases,
+    SaveOpeningYtdBalanceImportRow,
+    SaveOpeningYtdBalanceInput,
+)
 from app.payroll.infrastructure.dependencies import (
     get_benefit_use_cases,
     get_payroll_use_cases,
@@ -183,8 +188,32 @@ class OpeningYtdBalanceWriteSchema(BaseModel):
     taxable_income: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
     tax_withheld: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
     exempt_limited_benefits: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+    gross_compensation: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+    employee_contributions: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
 
     model_config = ConfigDict(extra="forbid")
+
+
+class OpeningYtdBalanceImportRowSchema(BaseModel):
+    employee_no: str = Field(min_length=1, max_length=30)
+    tax_year: int = Field(ge=1900, le=9999)
+    taxable_income: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+    tax_withheld: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+    exempt_limited_benefits: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+    gross_compensation: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+    employee_contributions: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class OpeningYtdBalanceImportSchema(BaseModel):
+    rows: list[OpeningYtdBalanceImportRowSchema] = Field(min_length=1, max_length=1000)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class OpeningYtdBalanceImportResultSchema(BaseModel):
+    imported: int
 
 
 class OpeningYtdBalanceSchema(BaseModel):
@@ -193,6 +222,8 @@ class OpeningYtdBalanceSchema(BaseModel):
     taxable_income: Decimal
     tax_withheld: Decimal
     exempt_limited_benefits: Decimal
+    gross_compensation: Decimal | None = None
+    employee_contributions: Decimal | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -265,6 +296,8 @@ async def put_opening_ytd_balance(
                 taxable_income=payload.taxable_income,
                 tax_withheld=payload.tax_withheld,
                 exempt_limited_benefits=payload.exempt_limited_benefits,
+                gross_compensation=payload.gross_compensation,
+                employee_contributions=payload.employee_contributions,
                 actor_id=actor_id,
             )
         )
@@ -284,9 +317,48 @@ async def put_opening_ytd_balance(
             "taxable_income": str(balance.taxable_income),
             "tax_withheld": str(balance.tax_withheld),
             "exempt_limited_benefits": str(balance.exempt_limited_benefits),
+            "gross_compensation": str(balance.gross_compensation),
+            "employee_contributions": str(balance.employee_contributions),
         },
     )
     return ResponseEnvelope(status="success", data=balance)
+
+
+@router.post(
+    "/ytd-balances/import",
+    response_model=ResponseEnvelope[OpeningYtdBalanceImportResultSchema],
+)
+async def import_opening_ytd_balances(
+    payload: OpeningYtdBalanceImportSchema,
+    hr_actor: tuple[UUID, UUID] = Depends(require_hr_dashboard_access),
+    use_cases: PayrollUseCases = Depends(get_payroll_use_cases),
+    es_client: AsyncElasticsearch | None = Depends(get_audit_es_client),
+):
+    actor_id = hr_actor[0]
+    try:
+        imported = await use_cases.import_opening_ytd_balances(
+            [SaveOpeningYtdBalanceImportRow(**row.model_dump()) for row in payload.rows],
+            actor_id,
+        )
+    except LookupError as error:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+    except ValueError as error:
+        _raise_benefit_error(error)
+    await _audit(
+        es_client,
+        actor_id=actor_id,
+        action="IMPORT",
+        resource="payroll_opening_ytd_balance",
+        resource_id=actor_id,
+        after={
+            "rows": imported,
+            "tax_years": sorted({row.tax_year for row in payload.rows}),
+        },
+    )
+    return ResponseEnvelope(
+        status="success",
+        data=OpeningYtdBalanceImportResultSchema(imported=imported),
+    )
 
 
 def _benefit_type_input(payload: BenefitTypeWriteSchema, actor_id: UUID) -> BenefitTypeInput:

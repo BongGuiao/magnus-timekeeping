@@ -67,6 +67,19 @@ class SaveOpeningYtdBalanceInput:
     tax_withheld: Decimal
     exempt_limited_benefits: Decimal
     actor_id: UUID
+    gross_compensation: Decimal = Decimal(0)
+    employee_contributions: Decimal = Decimal(0)
+
+
+@dataclass(frozen=True)
+class SaveOpeningYtdBalanceImportRow:
+    employee_no: str
+    tax_year: int
+    taxable_income: Decimal
+    tax_withheld: Decimal
+    exempt_limited_benefits: Decimal
+    gross_compensation: Decimal
+    employee_contributions: Decimal
 
 
 class PayrollUseCases:
@@ -352,6 +365,8 @@ class PayrollUseCases:
             data.taxable_income,
             data.tax_withheld,
             data.exempt_limited_benefits,
+            data.gross_compensation,
+            data.employee_contributions,
         )
         if any(not amount.is_finite() or amount < 0 for amount in amounts):
             raise PayrollSetupError("Opening YTD balances must be finite, nonnegative amounts.")
@@ -361,5 +376,37 @@ class PayrollUseCases:
             taxable_income=str(data.taxable_income),
             tax_withheld=str(data.tax_withheld),
             exempt_limited_benefits=str(data.exempt_limited_benefits),
+            gross_compensation=str(data.gross_compensation),
+            employee_contributions=str(data.employee_contributions),
             actor_id=data.actor_id,
         )
+
+    async def import_opening_ytd_balances(
+        self, rows: list[SaveOpeningYtdBalanceImportRow], actor_id: UUID
+    ) -> int:
+        if not rows:
+            raise PayrollSetupError("The import file has no opening balance rows.")
+        seen: set[tuple[str, int]] = set()
+        prepared: list[dict] = []
+        for index, row in enumerate(rows, start=2):
+            employee_no = row.employee_no.strip()
+            key = (employee_no, row.tax_year)
+            if not employee_no or row.tax_year < 1900 or row.tax_year > 9999:
+                raise PayrollSetupError(f"Row {index}: a valid employee_no and tax_year are required.")
+            if key in seen:
+                raise PayrollSetupError(f"Row {index}: duplicate employee_no and tax_year.")
+            seen.add(key)
+            amounts = {
+                "taxable_income": row.taxable_income,
+                "tax_withheld": row.tax_withheld,
+                "exempt_limited_benefits": row.exempt_limited_benefits,
+                "gross_compensation": row.gross_compensation,
+                "employee_contributions": row.employee_contributions,
+            }
+            if any(not amount.is_finite() or amount < 0 for amount in amounts.values()):
+                raise PayrollSetupError(f"Row {index}: amounts must be finite, nonnegative values.")
+            prepared.append(
+                {"employee_no": employee_no, "tax_year": row.tax_year}
+                | {name: str(amount) for name, amount in amounts.items()}
+            )
+        return await self._repository.record_opening_ytd_balances(prepared, actor_id)

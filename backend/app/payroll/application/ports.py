@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from datetime import date, datetime
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import UUID
 
 from app.payroll.domain.entities.gross_payroll import (
@@ -114,4 +114,10 @@ class PayrollRepository(Protocol):
         tax_withheld: str,
         exempt_limited_benefits: str,
         actor_id: UUID,
+        gross_compensation: str | None = None,
+        employee_contributions: str | None = None,
     ) -> OpeningYtdBalance: ...
+
+    async def record_opening_ytd_balances(
+        self, rows: list[dict[str, Any]], actor_id: UUID
+    ) -> int: ...

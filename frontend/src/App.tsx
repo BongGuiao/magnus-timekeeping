@@ -33,6 +33,7 @@ import PayrollGroups from './pages/PayrollGroups'
 import PayrollCutoffs from './pages/PayrollCutoffs'
 import AttendanceDetailReport from './pages/AttendanceDetailReport'
 import OrgUnitAttendanceSummaryReport from './pages/OrgUnitAttendanceSummaryReport'
+import AnnualTaxCertificatesReport from './pages/AnnualTaxCertificatesReport'
 import PayrollResultsReview from './pages/PayrollResultsReview'
 import PayrollManagementPage from './features/payroll/presentation/PayrollManagementPage'
 import StatutorySchedulesPage from './features/payroll/presentation/StatutorySchedulesPage'
@@ -64,6 +65,7 @@ import {
   hasEmployeeRoleCode,
   hasPermission,
   isSystemAdmin,
+  getSelectedDashboardRoleCode,
 } from './types/role'
 
 const payrollUseCases = new PayrollUseCases(new HttpPayrollRepository())
@@ -72,7 +74,7 @@ const offCyclePayrollUseCases = new OffCyclePayrollUseCases(new HttpOffCyclePayr
 const navViews: NavView[] = [
   'mobile-devices',
   'kiosk-devices',
-  'dashboard', 'enrollment', 'attendance', 'attendance-detail-report', 'attendance-org-unit-summary', 'attendance-recalculation', 'companies', 'org-units', 'org-unit-types', 'locations', 'location-types',
+  'dashboard', 'enrollment', 'attendance', 'attendance-detail-report', 'attendance-org-unit-summary', 'annual-tax-certificates', 'attendance-recalculation', 'companies', 'org-units', 'org-unit-types', 'locations', 'location-types',
   'attendance-merge-management',
   'tardiness-review', 'notice-templates',
   'operational-groups', 'geofences', 'employees', 'leave-management', 'calendar', 'announcements', 'employee-entitlements',
@@ -402,6 +404,12 @@ function App() {
           onLoggedOut={logout}
         />
       )
+    }
+
+    if (view === 'annual-tax-certificates') {
+      return ['HR_ADMIN', 'EMPLOYEE'].includes(getSelectedDashboardRoleCode().trim().toUpperCase())
+        ? <AnnualTaxCertificatesReport employeeName={employeeName} onNavigate={navigateTo} onLoggedOut={logout} />
+        : <Dashboard employeeName={employeeName} onNavigate={navigateTo} onLoggedOut={logout} />
     }
 
     if (view === 'attendance-recalculation') {

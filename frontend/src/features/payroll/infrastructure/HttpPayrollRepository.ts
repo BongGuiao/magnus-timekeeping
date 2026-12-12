@@ -4,6 +4,7 @@ import { fetchEmployees } from '../../../lib/employeeApi'
 import { fetchPayrollCutoffs } from '../../../lib/payrollCutoffApi'
 import { fetchPayrollGroups } from '../../../lib/payrollGroupApi'
 import { fetchEmploymentAssignments } from '../../../lib/employeeRelatedApi'
+import type { EmployeeYtdTaxBalanceImportRow } from '../domain/payroll'
 import type { ApiSuccessEnvelope } from '../../../types/auth'
 import type { Employee } from '../../../types/employee'
 import type { EmploymentAssignment } from '../../../types/employeeRelated'
@@ -287,6 +288,8 @@ interface BackendYtdTaxBalance {
   taxable_income: number | string
   tax_withheld: number | string
   exempt_limited_benefits: number | string
+  gross_compensation: number | string | null
+  employee_contributions: number | string | null
 }
 
 function toYtdTaxBalance(value: BackendYtdTaxBalance): EmployeeYtdTaxBalance {
@@ -296,6 +299,8 @@ function toYtdTaxBalance(value: BackendYtdTaxBalance): EmployeeYtdTaxBalance {
     taxableIncome: toNumber(value.taxable_income),
     taxWithheld: toNumber(value.tax_withheld),
     exemptLimitedBenefits: toNumber(value.exempt_limited_benefits),
+    grossCompensation: value.gross_compensation == null ? null : toNumber(value.gross_compensation),
+    employeeContributions: value.employee_contributions == null ? null : toNumber(value.employee_contributions),
   }
 }
 
@@ -1674,11 +1679,36 @@ export class HttpPayrollRepository implements PayrollRepository {
           taxable_income: balance.taxableIncome,
           tax_withheld: balance.taxWithheld,
           exempt_limited_benefits: balance.exemptLimitedBenefits,
+          gross_compensation: balance.grossCompensation,
+          employee_contributions: balance.employeeContributions,
         },
       )
       return toYtdTaxBalance(response.data.data)
     } catch (error) {
       return rethrowApiError(error, 'Could not save employee tax-year opening balances.')
+    }
+  }
+
+  async importEmployeeYtdTaxBalances(rows: EmployeeYtdTaxBalanceImportRow[]): Promise<number> {
+    try {
+      const response = await apiClient.post<ApiSuccessEnvelope<{ imported: number }>>(
+        '/payroll/benefits/ytd-balances/import',
+        {
+          rows: rows.map((row) => ({
+            employee_no: row.employeeNo,
+            tax_year: row.taxYear,
+            taxable_income: row.taxableIncome,
+            tax_withheld: row.taxWithheld,
+            exempt_limited_benefits: row.exemptLimitedBenefits,
+            gross_compensation: row.grossCompensation,
+            employee_contributions: row.employeeContributions,
+          })),
+        },
+        { params: { dashboard_role_code: 'HR_ADMIN' } },
+      )
+      return response.data.data.imported
+    } catch (error) {
+      return rethrowApiError(error, 'Could not import tax-year opening balances.')
     }
   }
 }

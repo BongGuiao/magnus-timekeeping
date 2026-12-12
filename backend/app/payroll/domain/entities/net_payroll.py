@@ -49,3 +49,5 @@ class OpeningYtdBalance:
     created_at: datetime
     created_by: UUID
     previous_balance_id: UUID | None
+    gross_compensation: Decimal | None = None
+    employee_contributions: Decimal | None = None

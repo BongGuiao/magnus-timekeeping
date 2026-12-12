@@ -427,6 +427,18 @@ export interface EmployeeYtdTaxBalance {
   taxableIncome: number
   taxWithheld: number
   exemptLimitedBenefits: number
+  grossCompensation: number | null
+  employeeContributions: number | null
+}
+
+export interface EmployeeYtdTaxBalanceImportRow {
+  employeeNo: string
+  taxYear: number
+  taxableIncome: number
+  taxWithheld: number
+  exemptLimitedBenefits: number
+  grossCompensation: number
+  employeeContributions: number
 }
 
 export const payrollComponentCodes: PayrollComponentCode[] = [

@@ -735,6 +735,8 @@ class PayrollOpeningYtdBalanceModel(Base):
     taxable_income: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     tax_withheld: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     exempt_limited_benefits: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    gross_compensation: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    employee_contributions: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
     previous_balance_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
         ForeignKey("payroll.opening_ytd_balances.id"),
@@ -744,6 +746,50 @@ class PayrollOpeningYtdBalanceModel(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     created_by: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("identity.users.id"), nullable=False
+    )
+
+
+class PayrollPriorEmployerDeclarationModel(Base):
+    __tablename__ = "prior_employer_declarations"
+    __table_args__ = (
+        CheckConstraint("tax_year BETWEEN 1900 AND 9999", name="ck_payroll_prior_employer_tax_year"),
+        CheckConstraint(
+            "taxable_compensation >= 0 AND non_taxable_compensation >= 0 AND tax_withheld >= 0",
+            name="ck_payroll_prior_employer_nonnegative",
+        ),
+        CheckConstraint(
+            "NOT has_prior_employer OR (employer_name IS NOT NULL AND employer_tin IS NOT NULL)",
+            name="ck_payroll_prior_employer_details",
+        ),
+        UniqueConstraint("employee_id", "tax_year", name="uq_payroll_prior_employer_employee_year"),
+        {"schema": "payroll"},
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    employee_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr.employees.id"), nullable=False
+    )
+    tax_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    has_prior_employer: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    employer_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    employer_tin: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    employer_address: Mapped[str | None] = mapped_column(Text, nullable=True)
+    taxable_compensation: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, server_default=text("0")
+    )
+    non_taxable_compensation: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, server_default=text("0")
+    )
+    tax_withheld: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, server_default=text("0")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_by: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("identity.users.id"), nullable=False
     )
 

@@ -1,5 +1,6 @@
 import type { PayrollRepository } from './ports'
 import type {
+  EmployeeYtdTaxBalanceImportRow,
   BenefitType,
   BenefitTypeInput,
   EmployeeBenefitEntitlement,
@@ -305,11 +306,22 @@ export class PayrollUseCases {
     if (!balance.employeeId || !Number.isInteger(balance.taxYear) || balance.taxYear < 2000) {
       throw new Error('Select an employee and a valid tax year.')
     }
-    const amounts = [balance.taxableIncome, balance.taxWithheld, balance.exemptLimitedBenefits]
+    const amounts = [
+      balance.taxableIncome,
+      balance.taxWithheld,
+      balance.exemptLimitedBenefits,
+      balance.grossCompensation ?? Number.NaN,
+      balance.employeeContributions ?? Number.NaN,
+    ]
     if (amounts.some((amount) => !Number.isFinite(amount) || amount < 0)) {
       throw new Error('Year-to-date balance amounts must be valid and nonnegative.')
     }
     return this.repository.saveEmployeeYtdTaxBalance(balance)
+  }
+
+  importEmployeeYtdTaxBalances(rows: EmployeeYtdTaxBalanceImportRow[]): Promise<number> {
+    if (rows.length === 0) throw new Error('The import file has no opening balance rows.')
+    return this.repository.importEmployeeYtdTaxBalances(rows)
   }
 
   private validateBenefitType(input: BenefitTypeInput): void {

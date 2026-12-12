@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Pencil, Plus, Save, Trash2, X } from 'lucide-react'
 import type { PayrollUseCases } from '../application/useCases'
+import { getSelectedDashboardRoleCode } from '../../../types/role'
+import type { EmployeeYtdTaxBalanceImportRow } from '../domain/payroll'
 import type {
   BenefitCategory,
   BenefitTaxTreatment,
@@ -245,6 +247,51 @@ function parseCutoffCsv(
   })
 }
 
+const YTD_IMPORT_COLUMNS = [
+  'employee_no',
+  'tax_year',
+  'taxable_income',
+  'tax_withheld',
+  'exempt_limited_benefits',
+  'gross_compensation',
+  'employee_contributions',
+] as const
+
+function parseYtdImportCsv(contents: string): EmployeeYtdTaxBalanceImportRow[] {
+  const records = contents
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .filter((line) => line.trim())
+    .map((line) => line.split(',').map((value) => value.trim().replace(/^"(.*)"$/, '$1')))
+  if (records.length < 2) throw new Error('The CSV must contain a header and at least one opening balance row.')
+  const headers = records[0].map((value) => value.toLowerCase())
+  const indexes = YTD_IMPORT_COLUMNS.map((column) => headers.indexOf(column))
+  if (indexes.some((index) => index < 0)) {
+    throw new Error(`Required CSV columns are ${YTD_IMPORT_COLUMNS.join(', ')}.`)
+  }
+  if (records.length - 1 > 1000) throw new Error('The CSV can contain no more than 1,000 opening balance rows.')
+  const seen = new Set<string>()
+  return records.slice(1).map((values, index) => {
+    const rowNumber = index + 2
+    if (values.length !== headers.length) {
+      throw new Error(`Row ${rowNumber}: the number of values does not match the header.`)
+    }
+    const [employeeNo, taxYearText, ...amountTexts] = indexes.map((column) => values[column])
+    const taxYear = Number(taxYearText)
+    if (!employeeNo || !Number.isInteger(taxYear) || taxYear < 1900 || taxYear > 9999) {
+      throw new Error(`Row ${rowNumber}: employee_no and a valid tax_year are required.`)
+    }
+    if (amountTexts.some((amount) => !/^\d+(\.\d{1,2})?$/.test(amount))) {
+      throw new Error(`Row ${rowNumber}: amounts must be nonnegative numbers with no more than two decimals.`)
+    }
+    const key = `${employeeNo}:${taxYear}`
+    if (seen.has(key)) throw new Error(`Row ${rowNumber}: duplicate employee_no and tax_year.`)
+    seen.add(key)
+    const [taxableIncome, taxWithheld, exemptLimitedBenefits, grossCompensation, employeeContributions] = amountTexts.map(Number)
+    return { employeeNo, taxYear, taxableIncome, taxWithheld, exemptLimitedBenefits, grossCompensation, employeeContributions }
+  })
+}
+
 export default function BenefitsManagement({
   payrollGroupId,
   useCases,
@@ -285,8 +332,12 @@ export default function BenefitsManagement({
   const [deductionUploadFileName, setDeductionUploadFileName] = useState('')
   const [deductionUploadRows, setDeductionUploadRows] = useState<CutoffBenefitUploadRow[]>([])
   const [uploadingDeductions, setUploadingDeductions] = useState(false)
+  const [ytdImportFileName, setYtdImportFileName] = useState('')
+  const [ytdImportRows, setYtdImportRows] = useState<EmployeeYtdTaxBalanceImportRow[]>([])
+  const [importingYtd, setImportingYtd] = useState(false)
+  const isHrAdmin = getSelectedDashboardRoleCode().trim().toUpperCase() === 'HR_ADMIN'
   const [ytdEmployeeId, setYtdEmployeeId] = useState('')
-  const [ytdDraft, setYtdDraft] = useState({ taxableIncome: '', taxWithheld: '', exemptLimitedBenefits: '' })
+  const [ytdDraft, setYtdDraft] = useState({ taxableIncome: '', taxWithheld: '', exemptLimitedBenefits: '', grossCompensation: '', employeeContributions: '' })
   const [ytdFound, setYtdFound] = useState(false)
   const [loadingYtd, setLoadingYtd] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -413,7 +464,7 @@ export default function BenefitsManagement({
   useEffect(() => {
     let current = true
     setYtdFound(false)
-    setYtdDraft({ taxableIncome: '', taxWithheld: '', exemptLimitedBenefits: '' })
+    setYtdDraft({ taxableIncome: '', taxWithheld: '', exemptLimitedBenefits: '', grossCompensation: '', employeeContributions: '' })
     if (!ytdEmployeeId) return () => { current = false }
     setLoadingYtd(true)
     useCases.getEmployeeYtdTaxBalance(ytdEmployeeId, taxYear)
@@ -425,6 +476,8 @@ export default function BenefitsManagement({
             taxableIncome: String(balance.taxableIncome),
             taxWithheld: String(balance.taxWithheld),
             exemptLimitedBenefits: String(balance.exemptLimitedBenefits),
+            grossCompensation: balance.grossCompensation == null ? '' : String(balance.grossCompensation),
+            employeeContributions: balance.employeeContributions == null ? '' : String(balance.employeeContributions),
           })
         }
       })
@@ -808,6 +861,8 @@ export default function BenefitsManagement({
       taxableIncome: Number(ytdDraft.taxableIncome),
       taxWithheld: Number(ytdDraft.taxWithheld),
       exemptLimitedBenefits: Number(ytdDraft.exemptLimitedBenefits),
+      grossCompensation: Number(ytdDraft.grossCompensation),
+      employeeContributions: Number(ytdDraft.employeeContributions),
     }
     setSaving(true)
     setError('')
@@ -820,6 +875,53 @@ export default function BenefitsManagement({
       setError(cause instanceof Error ? cause.message : 'Could not save opening balances.')
     } finally {
       setSaving(false)
+    }
+  }
+
+  function downloadYtdImportTemplate() {
+    const contents = `${YTD_IMPORT_COLUMNS.join(',')}\n0001,${taxYear},0.00,0.00,0.00,0.00,0.00\n`
+    const url = URL.createObjectURL(new Blob([contents], { type: 'text/csv;charset=utf-8' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'opening-ytd-balances-template.csv'
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
+  async function selectYtdImportCsv(file: File | undefined) {
+    setError('')
+    setNotice('')
+    setYtdImportFileName(file?.name ?? '')
+    setYtdImportRows([])
+    if (!file) return
+    if (file.size > 5 * 1024 * 1024) {
+      setYtdImportFileName('')
+      setError('The opening balance CSV must be 5 MB or smaller.')
+      return
+    }
+    try {
+      setYtdImportRows(parseYtdImportCsv(await file.text()))
+    } catch (cause) {
+      setYtdImportFileName('')
+      setError(cause instanceof Error ? cause.message : 'Could not read the opening balance CSV.')
+    }
+  }
+
+  async function importYtdBalances() {
+    if (ytdImportRows.length === 0) return
+    setImportingYtd(true)
+    setError('')
+    setNotice('')
+    try {
+      const imported = await useCases.importEmployeeYtdTaxBalances(ytdImportRows)
+      setNotice(`Opening balance import complete: ${imported} row(s) saved.`)
+      setYtdImportFileName('')
+      setYtdImportRows([])
+      setYtdEmployeeId('')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not import opening balances.')
+    } finally {
+      setImportingYtd(false)
     }
   }
 
@@ -1425,6 +1527,49 @@ export default function BenefitsManagement({
             Enter authorized year-to-date amounts from before payroll calculations began in this system. These balances are required for cumulative tax calculation; enter 0 where an employee has no prior amount.
           </p>
         </div>
+        {isHrAdmin && (
+          <div className="rounded-lg border border-indigo-100 bg-indigo-50/60 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">Import opening balances (HR Admin)</p>
+                <p className="mt-1 text-xs text-slate-600">
+                  Upload a CSV with {YTD_IMPORT_COLUMNS.join(', ')}. Each row replaces the current balance for that employee and tax year. The whole file is rejected if any row is invalid.
+                </p>
+              </div>
+              <button type="button" onClick={downloadYtdImportTemplate} className="rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50">
+                Download CSV template
+              </button>
+            </div>
+            <div className="mt-3 flex flex-wrap items-end gap-3">
+              <label className="text-xs font-semibold text-slate-600">
+                CSV file
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  disabled={importingYtd}
+                  onChange={(event) => {
+                    void selectYtdImportCsv(event.target.files?.[0])
+                    event.target.value = ''
+                  }}
+                  className="mt-1 block text-sm"
+                />
+              </label>
+              {ytdImportFileName && (
+                <p className="text-xs text-slate-600">
+                  {ytdImportFileName}{ytdImportRows.length > 0 && ` ? ${ytdImportRows.length} rows ready`}
+                </p>
+              )}
+              <button
+                type="button"
+                disabled={importingYtd || ytdImportRows.length === 0}
+                onClick={() => void importYtdBalances()}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {importingYtd ? 'Importing?' : 'Import opening balances'}
+              </button>
+            </div>
+          </div>
+        )}
         <div className="grid gap-3 sm:grid-cols-[minmax(15rem,1fr)_auto] sm:items-end">
           <label className="text-xs font-semibold text-slate-600">
             Employee · tax year {taxYear}
@@ -1453,6 +1598,14 @@ export default function BenefitsManagement({
             <label className="text-xs font-semibold text-slate-600">
               Prior limited-exempt benefits used (PHP)
               <input required type="number" min="0" step="0.01" value={ytdDraft.exemptLimitedBenefits} onChange={(event) => setYtdDraft({ ...ytdDraft, exemptLimitedBenefits: event.target.value })} className={inputClass} />
+            </label>
+            <label className="text-xs font-semibold text-slate-600">
+              Prior gross compensation (PHP)
+              <input required type="number" min="0" step="0.01" value={ytdDraft.grossCompensation} onChange={(event) => setYtdDraft({ ...ytdDraft, grossCompensation: event.target.value })} className={inputClass} />
+            </label>
+            <label className="text-xs font-semibold text-slate-600">
+              Prior employee contributions ? SSS, PhilHealth, Pag-IBIG (PHP)
+              <input required type="number" min="0" step="0.01" value={ytdDraft.employeeContributions} onChange={(event) => setYtdDraft({ ...ytdDraft, employeeContributions: event.target.value })} className={inputClass} />
             </label>
             <button disabled={saving || loadingYtd} type="submit" className="self-end rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60">
               {saving ? 'Saving…' : 'Save opening balance'}

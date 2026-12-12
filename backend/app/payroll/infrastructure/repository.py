@@ -1,3 +1,4 @@
+from typing import Any
 from calendar import monthrange
 from collections.abc import Sequence
 from datetime import date, datetime, timezone
@@ -361,6 +362,13 @@ def _opening_ytd_entity(model: PayrollOpeningYtdBalanceModel) -> OpeningYtdBalan
         created_at=model.created_at,
         created_by=model.created_by,
         previous_balance_id=model.previous_balance_id,
+        gross_compensation=(
+            Decimal(model.gross_compensation) if model.gross_compensation is not None else None
+        ),
+        employee_contributions=(
+            Decimal(model.employee_contributions)
+            if model.employee_contributions is not None else None
+        ),
     )
 
 
@@ -1673,6 +1681,8 @@ class SqlAlchemyPayrollRepository:
         tax_withheld: str,
         exempt_limited_benefits: str,
         actor_id: UUID,
+        gross_compensation: str | None = None,
+        employee_contributions: str | None = None,
     ) -> OpeningYtdBalance:
         async with self._uow as uow:
             session = uow.session
@@ -1690,12 +1700,59 @@ class SqlAlchemyPayrollRepository:
                 taxable_income=taxable_income,
                 tax_withheld=tax_withheld,
                 exempt_limited_benefits=exempt_limited_benefits,
+                gross_compensation=gross_compensation,
+                employee_contributions=employee_contributions,
                 previous_balance_id=previous.id if previous is not None else None,
                 created_by=actor_id,
             )
             session.add(model)
             await session.flush()
             return _opening_ytd_entity(model)
+
+    async def record_opening_ytd_balances(
+        self, rows: list[dict[str, Any]], actor_id: UUID
+    ) -> int:
+        async with self._uow as uow:
+            session = uow.session
+            if session is None:
+                raise RuntimeError("UnitOfWork session is not active.")
+            employee_numbers = sorted({row["employee_no"] for row in rows})
+            employee_ids = dict(
+                (
+                    await session.execute(
+                        select(EmployeeModel.employee_no, EmployeeModel.id)
+                        .where(EmployeeModel.employee_no.in_(employee_numbers))
+                        .order_by(EmployeeModel.id)
+                        .with_for_update()
+                    )
+                ).all()
+            )
+            unknown = [number for number in employee_numbers if number not in employee_ids]
+            if unknown:
+                raise LookupError(
+                    "Unknown employee numbers: " + ", ".join(unknown[:20])
+                    + (" ?" if len(unknown) > 20 else "")
+                )
+            for row in rows:
+                employee_id = employee_ids[row["employee_no"]]
+                previous = await _current_opening_ytd_balance(
+                    session, employee_id, row["tax_year"]
+                )
+                session.add(
+                    PayrollOpeningYtdBalanceModel(
+                        employee_id=employee_id,
+                        tax_year=row["tax_year"],
+                        taxable_income=row["taxable_income"],
+                        tax_withheld=row["tax_withheld"],
+                        exempt_limited_benefits=row["exempt_limited_benefits"],
+                        gross_compensation=row["gross_compensation"],
+                        employee_contributions=row["employee_contributions"],
+                        previous_balance_id=previous.id if previous is not None else None,
+                        created_by=actor_id,
+                    )
+                )
+                await session.flush()
+            return len(rows)
 
     async def list_my_gross_pay_results(self, user_id: UUID) -> list[GrossPayRun]:
         async with self._uow as uow:

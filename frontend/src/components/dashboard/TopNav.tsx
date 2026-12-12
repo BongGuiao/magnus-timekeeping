@@ -55,6 +55,7 @@ export type NavView =
   | 'notice-templates'
   | 'attendance-detail-report'
   | 'attendance-org-unit-summary'
+  | 'annual-tax-certificates'
   | 'attendance-recalculation'
   | 'my-schedule'
   | 'schedule-uploads'
@@ -159,6 +160,7 @@ interface NavLink {
   view?: NavView
   permission?: string | string[]
   requiredRoleCode?: string
+  requiredRoleCodes?: string[]
   adminOnly?: boolean
   hasDropdown?: boolean
   children?: NavLink[]
@@ -174,6 +176,7 @@ const viewIcons: Partial<Record<NavView, LucideIcon>> = {
   'notice-templates': FileClock,
   'attendance-detail-report': ChartColumn,
   'attendance-org-unit-summary': ChartColumn,
+  'annual-tax-certificates': Calculator,
   'attendance-recalculation': RefreshCw,
   'my-schedule': CalendarDays,
   'schedule-uploads': Upload,
@@ -284,6 +287,11 @@ const navLinks: NavLink[] = [
         label: 'Payroll Calculation Review',
         view: 'payroll-review',
         permission: ['attendance.read_own', 'attendance.read_team', 'attendance.read_org', 'payroll.manage'],
+      },
+      {
+        label: 'Annual Tax Certificates (2316)',
+        view: 'annual-tax-certificates',
+        requiredRoleCodes: ['HR_ADMIN', 'EMPLOYEE'],
       },
     ],
   },
@@ -539,6 +547,11 @@ export default function TopNav({ activeView, onNavigate, onSignOut, employeeCsvA
       && !(link.requiredRoleCode === 'SYSTEM_ADMIN'
         ? isSystemAdmin()
         : roleCodes.some((availableRoleCode) => availableRoleCode.trim().toUpperCase() === link.requiredRoleCode))
+    ) return null
+    if (
+      link.requiredRoleCodes
+      && !link.requiredRoleCodes.some((requiredRoleCode) =>
+        roleCodes.some((availableRoleCode) => availableRoleCode.trim().toUpperCase() === requiredRoleCode))
     ) return null
     if (typeof link.permission === 'string' && !hasPermission(link.permission)) return null
     if (Array.isArray(link.permission) && !hasAnyPermission(link.permission)) return null

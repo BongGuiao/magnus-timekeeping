@@ -1,4 +1,5 @@
 import type {
+  EmployeeYtdTaxBalanceImportRow,
   CompensationInput,
   BenefitType,
   BenefitTypeInput,
@@ -135,4 +136,5 @@ export interface PayrollRepository {
   ): Promise<EmployeeLoan>
   getEmployeeYtdTaxBalance(employeeId: string, taxYear: number): Promise<EmployeeYtdTaxBalance | null>
   saveEmployeeYtdTaxBalance(balance: EmployeeYtdTaxBalance): Promise<EmployeeYtdTaxBalance>
+  importEmployeeYtdTaxBalances(rows: EmployeeYtdTaxBalanceImportRow[]): Promise<number>
 }
