@@ -237,7 +237,7 @@ test('menu action passes the current payroll group and reports download errors',
   }
 })
 
-test('leave matrix menu is accessible without a selected company and follows rest day patterns', () => {
+test('leave matrix menu item is hidden even with leave management permission', () => {
   function render(companyId, allowed) {
     const TopNav = load(join('components', 'dashboard', 'TopNav.tsx'), {
       react: {
@@ -258,8 +258,7 @@ test('leave matrix menu is accessible without a selected company and follows res
     }, { localStorage: { getItem: () => 'admin' } }).default
     return require('react-dom/server').renderToStaticMarkup(TopNav({ employeeName: 'HR', activeView: 'dashboard' }))
   }
-  assert.match(render('', ['leave.manage']), /Leave Computation Matrix/)
-  assert.doesNotMatch(render('', []), /Leave Computation Matrix/)
   const html = render('company', ['schedule.manage', 'leave.manage'])
-  assert.ok(html.indexOf('Rest Day Patterns') < html.indexOf('Leave Computation Matrix'))
+  assert.doesNotMatch(html, /Leave Computation Matrix/)
+  assert.match(html, /Leave Management/)
 })

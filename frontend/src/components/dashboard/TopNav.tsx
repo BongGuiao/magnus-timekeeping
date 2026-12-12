@@ -329,7 +329,6 @@ const navLinks: NavLink[] = [
             children: [
               { label: 'Schedule Templates', view: 'schedule-templates', permission: 'schedule.manage' },
               { label: 'Rest Day Patterns', view: 'rest-day-patterns', permission: 'schedule.manage' },
-              { label: 'Leave Computation Matrix', view: 'leave-computation-matrix', permission: 'leave.manage' },
               { label: 'Leave Management', view: 'leave-management', permission: 'leave.manage' },
             ],
           },
