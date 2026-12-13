@@ -26,6 +26,7 @@ from app.auth.infrastructure.db_model import UserModel
 from app.filemaintenance.employees.infrastructure.db_model import EmployeeModel, EmploymentAssignmentModel
 from app.filemaintenance.leaves.infrastructure.db_model import LeaveTypeModel
 from app.filemaintenance.leaves.infrastructure.leave_records_db_model import LeaveApplicationModel
+from app.filemaintenance.location.infrastructure.db_model import Location
 from app.filemaintenance.org_unit.infrastructure.db_model import OrgUnit
 
 logger = logging.getLogger(__name__)
@@ -68,26 +69,57 @@ def _employee_from(row, prefix: str) -> AttendanceEmployee:
     )
 
 
-def _clock_in_location(punch_metadata) -> str | None:
+def _clock_in_metadata(punch_metadata) -> dict | None:
     if not isinstance(punch_metadata, dict):
         return None
     clock_in = punch_metadata.get("clock_in")
-    if not isinstance(clock_in, dict):
+    return clock_in if isinstance(clock_in, dict) else None
+
+
+def _kiosk_location_id(punch_metadata) -> UUID | None:
+    clock_in = _clock_in_metadata(punch_metadata)
+    if clock_in is None or not clock_in.get("kiosk_device_id"):
+        return None
+    policy = clock_in.get("clock_policy")
+    raw = policy.get("location_id") if isinstance(policy, dict) else None
+    try:
+        return UUID(str(raw)) if raw else None
+    except ValueError:
+        return None
+
+
+def _clock_in_location(punch_metadata, location_names: dict[UUID, str] | None = None) -> str | None:
+    clock_in = _clock_in_metadata(punch_metadata)
+    if clock_in is None:
         return None
     geofence = clock_in.get("geofence_validation")
-    if not isinstance(geofence, dict):
+    if isinstance(geofence, dict):
+        location_name = geofence.get("location_name")
+        if isinstance(location_name, str) and location_name.strip():
+            return location_name.strip()
+        if geofence.get("work_location_type") == "WFH":
+            return "Registered WFH location"
+    if not clock_in.get("kiosk_device_id"):
         return None
-    location_name = geofence.get("location_name")
-    if isinstance(location_name, str) and location_name.strip():
-        return location_name.strip()
-    if geofence.get("work_location_type") == "WFH":
-        return "Registered WFH location"
-    return None
+    location_id = _kiosk_location_id(punch_metadata)
+    site = (location_names or {}).get(location_id) if location_id else None
+    kiosk_name = clock_in.get("kiosk_device_name")
+    device = f"Kiosk: {kiosk_name.strip()}" if isinstance(kiosk_name, str) and kiosk_name.strip() else "Kiosk"
+    return f"{site.strip()} · {device}" if site and site.strip() else device
 
 
 class SqlAlchemyAdminDashboardRepository:
     def __init__(self, session: AsyncSession):
         self._session = session
+
+    async def _kiosk_location_names(self, metadata_values) -> dict[UUID, str]:
+        location_ids = {lid for lid in map(_kiosk_location_id, metadata_values) if lid}
+        if not location_ids:
+            return {}
+        rows = await self._session.execute(
+            select(Location.id, Location.location_name).where(Location.id.in_(location_ids))
+        )
+        return {location_id: name for location_id, name in rows.all()}
 
     async def list_employees_punched_on_day(
         self, work_date: date, approver_employee_id: UUID | None = None
@@ -142,12 +174,17 @@ class SqlAlchemyAdminDashboardRepository:
                     .order_by(EmployeeModel.employee_no)
                 )
             ).all()
+            location_names = await self._kiosk_location_names(
+                row._mapping["clock_in_metadata"] for row in rows
+            )
             return [
                 PunchedEmployeeToday(
                     employee=_employee_from(row, "employee_"),
                     clock_in_at=row._mapping["clock_in_at"],
                     clock_out_at=row._mapping["clock_out_at"],
-                    clock_in_location=_clock_in_location(row._mapping["clock_in_metadata"]),
+                    clock_in_location=_clock_in_location(
+                        row._mapping["clock_in_metadata"], location_names
+                    ),
                 )
                 for row in rows
             ]
@@ -175,6 +212,9 @@ class SqlAlchemyAdminDashboardRepository:
                 .order_by(EmployeeModel.employee_no)
             )
         ).all()
+        location_names = await self._kiosk_location_names(
+            row._mapping["clock_in_metadata"] for row in punch_rows
+        )
         assignments_by_employee: dict[UUID, set[tuple[UUID, UUID | None]]] = {}
         punches_by_employee: dict[UUID, PunchedEmployeeToday] = {}
         company_ids: set[UUID] = set()
@@ -190,7 +230,7 @@ class SqlAlchemyAdminDashboardRepository:
                 employee=employee,
                 clock_in_at=values["clock_in_at"],
                 clock_out_at=values["clock_out_at"],
-                clock_in_location=_clock_in_location(values["clock_in_metadata"]),
+                clock_in_location=_clock_in_location(values["clock_in_metadata"], location_names),
             )
 
         org_units = (
