@@ -75,6 +75,12 @@ class AdminWeeklyHoursSchema(BaseModel):
     minutes_worked: int = Field(ge=0)
 
 
+class AdminPunchSessionSchema(BaseModel):
+    clock_in_at: datetime | None
+    clock_out_at: datetime | None
+    clock_in_location: str | None = None
+
+
 class AdminPunchedEmployeeSchema(BaseModel):
     employee_id: UUID
     employee_code: str
@@ -82,6 +88,7 @@ class AdminPunchedEmployeeSchema(BaseModel):
     clock_in_at: datetime | None
     clock_out_at: datetime | None
     clock_in_location: str | None = None
+    sessions: list[AdminPunchSessionSchema] = Field(default_factory=list)
 
 
 class AdminDashboardSnapshotSchema(BaseModel):
@@ -201,6 +208,7 @@ def _dashboard_schema(dashboard: AdminDashboard) -> AdminDashboardSnapshotSchema
                 clock_in_at=punched.clock_in_at,
                 clock_out_at=punched.clock_out_at,
                 clock_in_location=punched.clock_in_location,
+                sessions=[AdminPunchSessionSchema(**vars(s)) for s in punched.sessions],
             )
             for punched in dashboard.punched_employees_today
         ],
@@ -261,6 +269,7 @@ async def get_admin_punched_employees(
                 clock_in_at=punched.clock_in_at,
                 clock_out_at=punched.clock_out_at,
                 clock_in_location=punched.clock_in_location,
+                sessions=[AdminPunchSessionSchema(**vars(s)) for s in punched.sessions],
             )
             for punched in employees
         ],

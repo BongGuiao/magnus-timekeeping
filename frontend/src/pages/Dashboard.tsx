@@ -19,13 +19,14 @@ import {
   type AdminAttendanceException,
   type AdminDashboardSnapshot,
   type AdminPunchedEmployee,
+  type AdminPunchSession,
   type OvertimeApplication,
   type SupervisorInvalidAttendance,
 } from '../lib/attendanceApi'
 import { fetchPendingDeviceSnapshot, type DeviceRecord, updateDeviceRegistration } from '../lib/deviceApi'
 import { fetchAnnouncements, fetchUpcomingHolidays } from '../lib/dashboardContentApi'
 import { getManilaDate } from '../lib/employeeRelatedApi'
-import { formatPunchTime, punchedEmployeesCsv } from '../lib/punchedEmployeesCsv'
+import { formatPunchTime, punchedEmployeesCsv, punchSessions } from '../lib/punchedEmployeesCsv'
 import {
   decideSupervisorPendingLeave,
   fetchLeaveDashboardSnapshot,
@@ -126,40 +127,59 @@ export function RecordedAbsencesPanel({ dates, isLoading, error }: {
   )
 }
 
+function SessionLines({ record, line }: { record: AdminPunchedEmployee; line: (session: AdminPunchSession) => string }) {
+  const sessions = punchSessions(record)
+  if (sessions.length === 1) return <span className="block max-w-56 truncate" title={line(sessions[0])}>{line(sessions[0])}</span>
+  return (
+    <ul className="space-y-1">
+      {sessions.map((session, index) => (
+        <li key={index} className="block max-w-56 truncate" title={line(session)}>{line(session)}</li>
+      ))}
+    </ul>
+  )
+}
+
 const punchedEmployeeColumns: DataTableColumn<AdminPunchedEmployee>[] = [
   {
     key: 'employee',
     header: 'Employee',
     value: (record) => record.employee_name,
-    render: (record) => (
-      <div>
-        <p className="font-semibold text-slate-900">{record.employee_name}</p>
-        <p className="text-xs text-slate-500">{record.employee_code}</p>
-      </div>
-    ),
+    render: (record) => {
+      const count = punchSessions(record).length
+      return (
+        <div>
+          <p className="font-semibold text-slate-900">{record.employee_name}</p>
+          <p className="text-xs text-slate-500">{record.employee_code}</p>
+          {count > 1 && (
+            <p className="mt-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800">
+              {count} sessions today
+            </p>
+          )}
+        </div>
+      )
+    },
   },
   {
     key: 'clock-in',
     header: 'Clock in',
     value: (record) => record.clock_in_at ? Date.parse(record.clock_in_at) : -1,
     searchable: false,
-    render: (record) => formatPunchTime(record.clock_in_at),
+    render: (record) => <SessionLines record={record} line={(s) => formatPunchTime(s.clock_in_at)} />,
   },
   {
     key: 'clock-out',
     header: 'Clock out',
     value: (record) => record.clock_out_at ? Date.parse(record.clock_out_at) : -1,
     searchable: false,
-    render: (record) => formatPunchTime(record.clock_out_at),
+    render: (record) => <SessionLines record={record} line={(s) => formatPunchTime(s.clock_out_at)} />,
   },
   {
     key: 'clock-in-location',
     header: 'Clock-in location',
     value: (record) => record.clock_in_location ?? 'Location not captured',
-    render: (record) => {
-      const location = record.clock_in_location || 'Location not captured'
-      return <span className="block max-w-56 truncate" title={location}>{location}</span>
-    },
+    render: (record) => (
+      <SessionLines record={record} line={(s) => s.clock_in_location || 'Location not captured'} />
+    ),
   },
 ]
 

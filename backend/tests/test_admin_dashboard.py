@@ -248,7 +248,12 @@ class GetAdminDashboardTests(unittest.IsolatedAsyncioTestCase):
             })
 
         class FakePunchSession:
+            calls = 0
+
             async def execute(self, _statement):
+                self.calls += 1
+                if self.calls > 1:
+                    return SimpleNamespace(all=lambda: [])
                 return SimpleNamespace(all=lambda: [
                     punch_row(fallback_employee_id, "FALLBACK", fallback_child_id, fallback_clock_in),
                     punch_row(child_manager_employee_id, "CHILD", child_manager_unit_id, NOW),
@@ -280,6 +285,23 @@ class GetAdminDashboardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(punched[0].employee.employee_no, "FALLBACK")
         self.assertEqual(punched[0].clock_in_at, fallback_clock_in)
         self.assertEqual(punched[0].clock_in_location, "Main Office")
+
+    def test_kiosk_clock_in_location_shows_site_and_device(self):
+        from app.attendance.infrastructure.admin_dashboard_repository import _clock_in_location
+
+        location_id = uuid4()
+        metadata = {"clock_in": {
+            "geofence_validation": "disabled",
+            "kiosk_device_id": str(uuid4()),
+            "kiosk_device_name": "Lobby Tablet",
+            "clock_policy": {"channel": "kiosk", "location_id": str(location_id)},
+        }}
+
+        self.assertEqual(
+            _clock_in_location(metadata, {location_id: "Main Office"}),
+            "Main Office · Kiosk: Lobby Tablet",
+        )
+        self.assertEqual(_clock_in_location(metadata), "Kiosk: Lobby Tablet")
 
     async def test_punched_employee_query_uses_the_requested_work_date(self):
         repository = FakeDashboardRepository(punched_today=1)

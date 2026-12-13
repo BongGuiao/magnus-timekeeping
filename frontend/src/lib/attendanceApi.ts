@@ -313,6 +313,12 @@ export interface AdminWeeklyHours {
   minutes_worked: number
 }
 
+export interface AdminPunchSession {
+  clock_in_at: string | null
+  clock_out_at: string | null
+  clock_in_location: string | null
+}
+
 export interface AdminPunchedEmployee {
   employee_id: string
   employee_code: string
@@ -320,6 +326,7 @@ export interface AdminPunchedEmployee {
   clock_in_at: string | null
   clock_out_at: string | null
   clock_in_location: string | null
+  sessions?: AdminPunchSession[]
 }
 
 export interface AdminDashboardSnapshot {

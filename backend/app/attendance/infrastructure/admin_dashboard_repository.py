@@ -2,13 +2,14 @@ import logging
 from datetime import date
 from uuid import UUID
 
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.attendance.domain.entities.admin_dashboard import (
     PendingLeaveSummary,
     PunchedEmployeeToday,
+    PunchSession,
     TeamAttendanceDay,
     WeeklyAttendanceSample,
 )
@@ -124,25 +125,83 @@ class SqlAlchemyAdminDashboardRepository:
     async def list_employees_punched_on_day(
         self, work_date: date, approver_employee_id: UUID | None = None
     ) -> list[PunchedEmployeeToday]:
+        punched = await self._list_latest_punches(work_date, approver_employee_id)
+        if not punched:
+            return punched
+        rows = (
+            await self._session.execute(
+                select(
+                    UserModel.employee_id.label("session_employee_id"),
+                    AttendanceModel.clock_in_at,
+                    AttendanceModel.clock_out_at,
+                    AttendanceModel.punch_metadata,
+                )
+                .join(UserModel, UserModel.id == AttendanceModel.user_id)
+                .where(
+                    UserModel.employee_id.in_([item.employee.id for item in punched]),
+                    UserModel.is_active.is_(True),
+                    UserModel.account_status == "ACTIVE",
+                    AttendanceModel.work_date == work_date,
+                    AttendanceModel.record_status == "VALID",
+                    not_merged_source(),
+                    or_(
+                        AttendanceModel.clock_in_at.is_not(None),
+                        AttendanceModel.clock_out_at.is_not(None),
+                    ),
+                )
+                .order_by(
+                    func.coalesce(AttendanceModel.clock_in_at, AttendanceModel.clock_out_at),
+                    AttendanceModel.id,
+                )
+            )
+        ).all()
+        location_names = await self._kiosk_location_names(row._mapping["punch_metadata"] for row in rows)
+        sessions_by_employee: dict[UUID, list[PunchSession]] = {}
+        for row in rows:
+            values = row._mapping
+            sessions_by_employee.setdefault(values["session_employee_id"], []).append(PunchSession(
+                clock_in_at=values["clock_in_at"],
+                clock_out_at=values["clock_out_at"],
+                clock_in_location=_clock_in_location(values["punch_metadata"], location_names),
+            ))
+        for item in punched:
+            item.sessions = sessions_by_employee.get(item.employee.id, [])
+        return punched
+
+    async def _list_latest_punches(
+        self, work_date: date, approver_employee_id: UUID | None = None
+    ) -> list[PunchedEmployeeToday]:
         ClockInAttendance = aliased(AttendanceModel)
         ClockInUser = aliased(UserModel)
-        clock_in_metadata = (
-            select(ClockInAttendance.punch_metadata)
-            .select_from(ClockInAttendance)
-            .join(ClockInUser, ClockInUser.id == ClockInAttendance.user_id)
-            .where(
-                ClockInUser.employee_id == EmployeeModel.id,
-                ClockInUser.is_active.is_(True),
-                ClockInUser.account_status == "ACTIVE",
-                ClockInAttendance.work_date == work_date,
-                ClockInAttendance.record_status == "VALID",
-                ClockInAttendance.clock_in_at.is_not(None),
-                not_merged_source(ClockInAttendance),
+
+        # The dashboard reflects each employee's latest session so a re-clock-in is visible.
+        def latest_session(column):
+            return (
+                select(column)
+                .select_from(ClockInAttendance)
+                .join(ClockInUser, ClockInUser.id == ClockInAttendance.user_id)
+                .where(
+                    ClockInUser.employee_id == EmployeeModel.id,
+                    ClockInUser.is_active.is_(True),
+                    ClockInUser.account_status == "ACTIVE",
+                    ClockInAttendance.work_date == work_date,
+                    ClockInAttendance.record_status == "VALID",
+                    ClockInAttendance.clock_in_at.is_not(None),
+                    not_merged_source(ClockInAttendance),
+                )
+                .order_by(ClockInAttendance.clock_in_at.desc(), ClockInAttendance.id.desc())
+                .limit(1)
+                .correlate(EmployeeModel)
+                .scalar_subquery()
             )
-            .order_by(ClockInAttendance.clock_in_at.asc(), ClockInAttendance.id.asc())
-            .limit(1)
-            .correlate(EmployeeModel)
-            .scalar_subquery()
+
+        clock_in_metadata = latest_session(ClockInAttendance.punch_metadata)
+        latest_clock_in = func.coalesce(
+            latest_session(ClockInAttendance.clock_in_at), func.min(AttendanceModel.clock_in_at)
+        )
+        latest_clock_out = case(
+            (latest_session(ClockInAttendance.id).is_(None), func.max(AttendanceModel.clock_out_at)),
+            else_=latest_session(ClockInAttendance.clock_out_at),
         )
         conditions = [
             EmployeeModel.is_active.is_(True),
@@ -162,8 +221,8 @@ class SqlAlchemyAdminDashboardRepository:
                 await self._session.execute(
                     select(
                         *_employee_columns(EmployeeModel, "employee_"),
-                        func.min(AttendanceModel.clock_in_at).label("clock_in_at"),
-                        func.max(AttendanceModel.clock_out_at).label("clock_out_at"),
+                        latest_clock_in.label("clock_in_at"),
+                        latest_clock_out.label("clock_out_at"),
                         clock_in_metadata.label("clock_in_metadata"),
                     )
                     .select_from(EmployeeModel)
@@ -195,8 +254,8 @@ class SqlAlchemyAdminDashboardRepository:
                     *_employee_columns(EmployeeModel, "employee_"),
                     EmploymentAssignmentModel.company_id.label("company_id"),
                     EmploymentAssignmentModel.org_unit_id.label("org_unit_id"),
-                    func.min(AttendanceModel.clock_in_at).label("clock_in_at"),
-                    func.max(AttendanceModel.clock_out_at).label("clock_out_at"),
+                    latest_clock_in.label("clock_in_at"),
+                    latest_clock_out.label("clock_out_at"),
                     clock_in_metadata.label("clock_in_metadata"),
                 )
                 .select_from(EmployeeModel)
