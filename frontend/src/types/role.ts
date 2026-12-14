@@ -98,7 +98,14 @@ export function getSelectedDashboardRoleCode(): string {
   }
 
   const appRole = localStorage.getItem('role')
-  return roleCodes.find((roleCode) => normalizeDashboardRole(roleCode) === normalizeDashboardRole(appRole))
+  const appRoleMatch = roleCodes.find((roleCode) => normalizeDashboardRole(roleCode) === normalizeDashboardRole(appRole))
+  // Plain user accounts with a team role should land on the dashboard that shows their approvals.
+  if (!appRoleMatch || normalizeDashboardRole(appRoleMatch) === 'employee') {
+    const teamRoleCode = roleCodes.find((roleCode) => normalizeDashboardRole(roleCode) === 'manager')
+      ?? roleCodes.find((roleCode) => normalizeDashboardRole(roleCode) === 'supervisor')
+    if (teamRoleCode) return teamRoleCode
+  }
+  return appRoleMatch
     ?? roleCodes[0]
     ?? ''
 }
