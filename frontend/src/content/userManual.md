@@ -130,7 +130,7 @@ Deploy the backend and web changes together: older web versions submit elapsed m
 
 Use this when you finished your job order early and clocked out before your scheduled end. Clock in and out as usual; the incentive is filed afterwards.
 
-1. On Dashboard choose **Apply for Early-Out Incentive** (web), or **Early-out incentive** in the mobile menu. Only completed, valid, unlocked attendance days with late or undertime minutes are listed.
+1. On the employee Dashboard choose **Apply for Early-Out Incentive (Lineman Only)** (web), or **Early-out incentive** in the mobile menu. Only completed, valid, unlocked attendance days with late or undertime minutes in your current payroll cutoff can be filed. Previous cutoff days cannot be filed even if their filing deadline is still open.
 
 2. Select the day, then enter the **Job order reference** and **Accomplishment remarks**. Both are required. The late and undertime minutes come from the attendance record and cannot be edited. Submit for approval.
 
@@ -201,6 +201,10 @@ The selected reviewer is saved at submission. Later org-chart changes do not aut
 ### 3.2 Review requests
 
 1. Sign in with the assigned approver account and select an available Supervisor or HR Admin dashboard view. On Dashboard, open the relevant team review: Leave, Overtime, Official business, Early-out incentives, Attendance corrections or Invalid attendance, as available. Team reviews do not appear in Employee view; Payroll Review there remains available for your own payroll.
+
+To monitor return-to-work notices, open **Return-to-work notices** on Dashboard. Search by employee name or number, or filter by acknowledgement status. The list shows receipt time and the first valid clock-in strictly after receipt, with its corresponding clock-out, in Philippine time. Corrected punches take precedence; refresh to see later changes. Acknowledgement confirms receipt, not agreement or a return to work. HR Admins see their authorized company scope and supervisors/managers see their assigned team.
+
+After the employee acknowledges the notice and HR verifies compliance, an authorized HR Admin can select **Confirm compliance**. This confirmation cannot be undone. The notice remains on the HR/supervisor monitoring list with its confirmation time but disappears from the employee's mobile notice list on its next refresh (up to five minutes, or when the app returns to the foreground). Attendance punches alone do not automatically confirm compliance.
 
 For **Offline attendance review**, HR Admins can review other employees' pending events; org-unit approvers see only employees currently routed to them by the organization hierarchy. Nobody may approve their own punch. Identify the employee by code and user ID; a missing employee link is shown as **Unavailable**.
 

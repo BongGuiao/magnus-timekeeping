@@ -8,11 +8,12 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import exists, false, select, true
 
-from app.attendance.application.clock import utc_now
+from app.attendance.application.clock import ph_today, utc_now
 from app.attendance.domain.worked_minutes import payroll_undertime_minutes
 from app.attendance.infrastructure.attendance_merge_queries import not_merged_source
 from app.attendance.infrastructure.db_model import AttendanceModel
 from app.attendance.infrastructure.incentive_db_model import EarlyOutIncentiveApplicationModel
+from app.attendance.infrastructure.overtime_repository import current_overtime_cutoff_statement
 from app.audit.infrastructure.dependencies import get_audit_es_client
 from app.audit.service import log_entity_action
 from app.auth.infrastructure.approval_routing import (
@@ -29,7 +30,9 @@ from app.filemaintenance.employees.infrastructure.db_model import EmployeeModel
 from app.filemaintenance.payroll_cutoffs.application.deadline_policy import (
     CutoffDeadlineError,
     require_attendance_open,
+    require_cutoff_open,
 )
+from app.filemaintenance.payroll_cutoffs.infrastructure.db_model import PayrollCutoffModel
 
 router = APIRouter(prefix="/attendance/early-out-incentives", tags=["Early-Out Incentives"])
 
@@ -262,6 +265,24 @@ async def _require_open(session, employee_id: UUID, work_date: date, *, stage: s
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 
 
+async def _current_filing_cutoff(session, employee_id: UUID, *, lock: bool = False) -> PayrollCutoffModel:
+    now = utc_now()
+    statement = current_overtime_cutoff_statement(employee_id, ph_today(now))
+    if lock:
+        statement = statement.with_for_update(of=PayrollCutoffModel)
+    cutoff = await session.scalar(statement)
+    if cutoff is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="No current payroll cutoff is configured for your active payroll assignment. Contact HR.",
+        )
+    try:
+        require_cutoff_open(cutoff, now, stage="FILING")
+    except CutoffDeadlineError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+    return cutoff
+
+
 @router.get("/options", response_model=ResponseEnvelope[list[IncentiveOptionSchema]])
 async def get_incentive_options(
     claims: dict = Depends(require_permission(SUBMIT_PERMISSION)),
@@ -271,10 +292,15 @@ async def get_incentive_options(
     async with uow as active_uow:
         session = _session(active_uow)
         employee = await _employee_for_user(session, user_id)
+        cutoff = await _current_filing_cutoff(session, employee.id)
         records = (
             await session.scalars(
                 _eligible_attendance(employee.id)
-                .where(_no_open_application())
+                .where(
+                    _no_open_application(),
+                    AttendanceModel.work_date >= cutoff.period_start,
+                    AttendanceModel.work_date <= cutoff.period_end,
+                )
                 .order_by(AttendanceModel.work_date.desc())
                 .limit(60)
             )
@@ -344,6 +370,12 @@ async def create_incentive_application(
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Completed, unlocked attendance was not found for your account.",
+            )
+        cutoff = await _current_filing_cutoff(session, employee.id, lock=True)
+        if not cutoff.period_start <= record.work_date <= cutoff.period_end:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Incentive applications can only be filed for attendance in your current payroll cutoff.",
             )
         late, undertime = _excused_minutes(record)
         if late + undertime <= 0:

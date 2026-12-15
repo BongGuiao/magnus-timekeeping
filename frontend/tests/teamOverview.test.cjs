@@ -471,6 +471,15 @@ test('Employee uses the compact colored overview with permission-gated filing an
   assert.ok(!html.includes('data-component="RecentAttendanceTable"'))
 })
 
+test('employee incentive action identifies linemen and opens the application', () => {
+  const navigated = []
+  const { overview } = dashboard('employee', ['incentive.submit_own'], false, (view) => navigated.push(view))()
+  const action = overview.props.reviews.find((item) => item.id === 'incentive')
+  assert.equal(action.label, 'Apply for Early-Out Incentive (Lineman Only)')
+  action.onClick()
+  assert.deepEqual(navigated, ['early-out-incentive'])
+})
+
 test('Employee panels replace each other, hide on repeat selection, and expand attendance immediately', () => {
   const render = dashboard('employee', employeePermissions)
   for (const id of ['balances', 'leave', 'correction', 'attendance', 'updates']) {

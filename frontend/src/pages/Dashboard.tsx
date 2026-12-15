@@ -1230,7 +1230,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     onClick: () => onNavigate?.('official-business'),
   })
   if (hasPermission('incentive.submit_own')) employeeActions.push({
-    id: 'incentive', label: 'Apply for Early-Out Incentive', open: false,
+    id: 'incentive', label: 'Apply for Early-Out Incentive (Lineman Only)', open: false,
     onClick: () => onNavigate?.('early-out-incentive'),
   })
   if (hasPermission('payroll.read_own')) employeeActions.push({

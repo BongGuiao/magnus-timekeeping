@@ -145,11 +145,11 @@ export default function EarlyOutIncentive({ employeeName, previewOnly = false, o
             <Trophy className="h-5 w-5 text-indigo-600" aria-hidden="true" />New early-out incentive
           </h2>
           <p className="mt-2 text-xs leading-5 text-slate-500">
-            Choose a completed attendance day with late or undertime. Once your approver or HR Admin approves it, the day is credited as your full required hours.
+            Choose a completed attendance day with late or undertime in your current payroll cutoff. Once your approver or HR Admin approves it, the day is credited as your full required hours.
           </p>
           {loading && <p role="status" className="mt-4 text-sm text-slate-500">Loading your attendance...</p>}
           {!loading && !previewOnly && options.length === 0 && (
-            <p className="mt-4 rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-500">No completed attendance with late or undertime is available to file.</p>
+            <p className="mt-4 rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-500">No completed attendance with late or undertime in your current payroll cutoff is available to file.</p>
           )}
           {options.length > 0 && (
             <form onSubmit={(event) => void submit(event)} className="mt-5">
