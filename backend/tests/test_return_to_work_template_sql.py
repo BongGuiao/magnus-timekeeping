@@ -48,6 +48,44 @@ class ManualReturnToWorkTemplateSqlTests(unittest.TestCase):
         self.assertEqual(self.cursor.fetchone()[0], "CHECK (((module)::text = 'TARDINESS'::text))")
 
 
+class ReturnToWorkComplianceSqlTests(unittest.TestCase):
+    def setUp(self):
+        url = make_url(settings.DATABASE_URL).set(drivername="postgresql")
+        self.connection = psycopg2.connect(url.render_as_string(hide_password=False))
+        self.connection.autocommit = True
+        self.addCleanup(self.connection.close)
+        self.cursor = self.connection.cursor()
+        self.addCleanup(self.cursor.close)
+        self.cursor.execute("""
+            CREATE TEMP TABLE users (id uuid PRIMARY KEY);
+            CREATE TEMP TABLE issued_notices (id uuid PRIMARY KEY, module text NOT NULL, received_at timestamptz);
+            INSERT INTO pg_temp.users VALUES ('00000000-0000-0000-0000-000000000001');
+            INSERT INTO pg_temp.issued_notices VALUES
+                ('00000000-0000-0000-0000-000000000002', 'RETURN_TO_WORK', NULL);
+        """)
+        script = (Path(__file__).resolve().parents[1] / "sql" / "20261215_return_to_work_compliance.sql").read_text()
+        self.script = script.replace("attendance.issued_notices", "pg_temp.issued_notices").replace(
+            "identity.users", "pg_temp.users",
+        )
+
+    def test_is_repeatable_and_requires_acknowledgement_and_hr_identity(self):
+        self.cursor.execute(self.script)
+        self.cursor.execute(self.script)
+        self.cursor.execute("SELECT compliance_confirmed_at, compliance_confirmed_by FROM pg_temp.issued_notices")
+        self.assertEqual(self.cursor.fetchone(), (None, None))
+        update = (
+            "UPDATE pg_temp.issued_notices SET compliance_confirmed_at = now(), "
+            "compliance_confirmed_by = '00000000-0000-0000-0000-000000000001'"
+        )
+        with self.assertRaises(psycopg2.errors.CheckViolation):
+            self.cursor.execute(update)
+        self.cursor.execute("UPDATE pg_temp.issued_notices SET received_at = now()")
+        self.cursor.execute(update)
+        self.cursor.execute("SELECT compliance_confirmed_by FROM pg_temp.issued_notices")
+        self.assertEqual(str(self.cursor.fetchone()[0]), "00000000-0000-0000-0000-000000000001")
+        self.cursor.execute(self.script)
+
+
 class ManualCreateNoticeTemplatesSqlTests(unittest.TestCase):
     def setUp(self):
         url = make_url(settings.DATABASE_URL).set(drivername="postgresql")

@@ -278,3 +278,31 @@ class EmployeeNoticeTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.get("/notices/return-to-work-monitoring")
             self.assertEqual(response.status_code, 200, (name, response.text))
             self.assertEqual([item["id"] for item in response.json()["data"]], [str(notice.id)] if allowed else [], name)
+
+        path = f"/notices/return-to-work-monitoring/{notice.id}/confirm-compliance"
+        for name in ("supervisor", "other_hr", "unrelated"):
+            self.app.dependency_overrides[get_current_user_claims] = lambda name=name: {"sub": str(actors[name][1])}
+            self.assertEqual((await self.client.post(path)).status_code, 404, name)
+        self.app.dependency_overrides[get_current_user_claims] = lambda: {"sub": str(self.user_id)}
+        self.assertEqual((await self.client.post(path)).status_code, 404)
+        self.assertIn(str(notice.id), [item["id"] for item in (await self.client.get("/notices")).json()["data"]])
+
+        self.app.dependency_overrides[get_current_user_claims] = lambda: {"sub": str(actors["hr"][1])}
+        self.assertEqual((await self.client.post(path)).status_code, 409)
+        self.app.dependency_overrides[get_current_user_claims] = lambda: {"sub": str(self.user_id)}
+        self.assertEqual((await self.client.post(f"/notices/{notice.id}/acknowledge")).status_code, 200)
+        self.assertIn(str(notice.id), [item["id"] for item in (await self.client.get("/notices")).json()["data"]])
+        self.app.dependency_overrides[get_current_user_claims] = lambda: {"sub": str(actors["hr"][1])}
+        confirmed = await self.client.post(path)
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        confirmation_time = confirmed.json()["data"]["compliance_confirmed_at"]
+        await self.session.refresh(notice)
+        self.assertEqual(notice.compliance_confirmed_by, actors["hr"][1])
+        self.assertEqual((await self.client.post(path)).json()["data"]["compliance_confirmed_at"], confirmation_time)
+        monitoring = (await self.client.get("/notices/return-to-work-monitoring")).json()["data"]
+        self.assertEqual(monitoring[0]["compliance_confirmed_at"], confirmation_time)
+        self.assertTrue(monitoring[0]["can_confirm"])
+        self.app.dependency_overrides[get_current_user_claims] = lambda: {"sub": str(self.user_id)}
+        listed = (await self.client.get("/notices")).json()["data"]
+        self.assertNotIn(str(notice.id), [item["id"] for item in listed])
+        self.assertIn(str(self.notice.id), [item["id"] for item in listed])

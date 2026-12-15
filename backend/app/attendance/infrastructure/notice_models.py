@@ -58,6 +58,12 @@ class NoticeModel(Base):
             "module IN ('TARDINESS', 'RETURN_TO_WORK')",
             name="ck_issued_notice_module",
         ),
+        CheckConstraint(
+            "(compliance_confirmed_at IS NULL AND compliance_confirmed_by IS NULL) OR "
+            "(compliance_confirmed_at IS NOT NULL AND compliance_confirmed_by IS NOT NULL "
+            "AND received_at IS NOT NULL AND module = 'RETURN_TO_WORK')",
+            name="ck_notice_compliance_fields",
+        ),
         {"schema": "attendance"},
     )
 
@@ -80,5 +86,7 @@ class NoticeModel(Base):
     receipt_method: Mapped[str | None] = mapped_column(String(200))
     receipt_recorded_by: Mapped[UUID | None] = mapped_column(ForeignKey("identity.users.id"))
     receipt_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    compliance_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    compliance_confirmed_by: Mapped[UUID | None] = mapped_column(ForeignKey("identity.users.id"))
     response_text: Mapped[str | None] = mapped_column(Text)
     response_submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

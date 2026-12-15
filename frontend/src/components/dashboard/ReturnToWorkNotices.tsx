@@ -10,6 +10,8 @@ interface ReturnToWorkNotice {
   issued_at: string
   read_at: string | null
   received_at: string | null
+  compliance_confirmed_at: string | null
+  can_confirm: boolean
   work_date: string | null
   clock_in_at: string | null
   clock_out_at: string | null
@@ -22,12 +24,14 @@ function formatDateTime(value: string): string {
   })
 }
 
-export default function ReturnToWorkNotices({ onClose }: { onClose: () => void }) {
+export default function ReturnToWorkNotices({ onClose, canConfirm }: { onClose: () => void, canConfirm: boolean }) {
   const [notices, setNotices] = useState<ReturnToWorkNotice[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('all')
+  const [confirming, setConfirming] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
   const request = useRef(0)
 
   async function refresh() {
@@ -50,6 +54,24 @@ export default function ReturnToWorkNotices({ onClose }: { onClose: () => void }
     void refresh()
     return () => { request.current++ }
   }, [])
+
+  async function confirmCompliance(notice: ReturnToWorkNotice) {
+    if (confirming || !notice.received_at || !notice.can_confirm || notice.compliance_confirmed_at) return
+    if (!window.confirm(`Confirm ${notice.employee_name} has complied? The notice will disappear from their mobile list. This cannot be undone.`)) return
+    setConfirming(notice.id)
+    setActionError(null)
+    try {
+      const response = await apiClient.post<ApiSuccessEnvelope<{ compliance_confirmed_at: string }>>(
+        `/attendance/notices/return-to-work-monitoring/${notice.id}/confirm-compliance`,
+      )
+      setNotices((current) => current.map((item) => item.id === notice.id
+        ? { ...item, compliance_confirmed_at: response.data.data.compliance_confirmed_at } : item))
+    } catch (reason) {
+      setActionError(getAttendanceErrorMessage(reason, 'Could not confirm compliance.'))
+    } finally {
+      setConfirming(null)
+    }
+  }
 
   const query = search.trim().toLowerCase()
   const visible = notices.filter((notice) => (
@@ -82,13 +104,14 @@ export default function ReturnToWorkNotices({ onClose }: { onClose: () => void }
         </label>
       </div>
       {error && <p role="alert" className="mt-4 text-sm text-red-700">{error} <button type="button" className="underline" onClick={() => void refresh()}>Retry</button></p>}
+      {actionError && <p role="alert" className="mt-4 text-sm text-red-700">{actionError}</p>}
       {loading ? <p className="mt-5 text-sm text-slate-500">Loading notices…</p> : !error && visible.length === 0 ? (
         <p className="mt-5 rounded-lg bg-slate-50 px-4 py-6 text-sm text-slate-500">No matching return-to-work notices.</p>
       ) : !error && (
         <div className="mt-5 overflow-x-auto">
-          <table className="w-full min-w-[760px] text-left text-sm">
+          <table className="w-full min-w-[940px] text-left text-sm">
             <thead className="border-b border-slate-200 text-xs uppercase text-slate-400">
-              <tr><th className="px-3 py-3">Employee</th><th className="px-3 py-3">Notice issued</th><th className="px-3 py-3">Acknowledgement</th><th className="px-3 py-3">First clock-in after receipt</th><th className="px-3 py-3">Clock-out</th></tr>
+              <tr><th className="px-3 py-3">Employee</th><th className="px-3 py-3">Notice issued</th><th className="px-3 py-3">Acknowledgement</th><th className="px-3 py-3">First clock-in after receipt</th><th className="px-3 py-3">Clock-out</th><th className="px-3 py-3">Compliance</th></tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {visible.map((notice) => (
@@ -100,6 +123,13 @@ export default function ReturnToWorkNotices({ onClose }: { onClose: () => void }
                   </td>
                   <td className="px-3 py-3 text-slate-600">{!notice.received_at ? 'Awaiting acknowledgement' : notice.clock_in_at ? <>{formatDateTime(notice.clock_in_at)}<p className="text-xs text-slate-500">Work date: {notice.work_date}</p></> : 'No clock-in recorded yet'}</td>
                   <td className="px-3 py-3 text-slate-600">{!notice.clock_in_at ? '—' : notice.clock_out_at ? formatDateTime(notice.clock_out_at) : 'No clock-out recorded'}</td>
+                  <td className="px-3 py-3 text-slate-600">
+                    {notice.compliance_confirmed_at ? <><span className="font-semibold text-emerald-700">Confirmed</span><p>{formatDateTime(notice.compliance_confirmed_at)}</p></> : canConfirm && notice.can_confirm ? (
+                      <button type="button" disabled={!notice.received_at || confirming !== null} onClick={() => void confirmCompliance(notice)} className="font-semibold text-blue-700 underline disabled:cursor-not-allowed disabled:text-slate-400" title={!notice.received_at ? 'Employee acknowledgement is required first' : undefined}>
+                        {confirming === notice.id ? 'Confirming…' : 'Confirm compliance'}
+                      </button>
+                    ) : 'Awaiting HR confirmation'}
+                  </td>
                 </tr>
               ))}
             </tbody>

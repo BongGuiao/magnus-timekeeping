@@ -1364,7 +1364,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
           <AbsenceAlerts state={absenceAlerts} onClose={() => setIsAbsenceAlertsOpen(false)} />
         )}
         {isReturnToWorkOpen && (isTeamDashboard || isHrAdminDashboard) && (
-          <ReturnToWorkNotices onClose={() => setIsReturnToWorkOpen(false)} />
+          <ReturnToWorkNotices canConfirm={isHrAdminDashboard} onClose={() => setIsReturnToWorkOpen(false)} />
         )}
         {isHrAdminDashboard && canReadOrgAttendance && isPunchEditOpen && <HRPunchEditPanel onClose={() => setIsPunchEditOpen(false)} />}
         {isHrAdminDashboard && isRegularizationOpen && <RegularizationDashboard state={regularization} />}

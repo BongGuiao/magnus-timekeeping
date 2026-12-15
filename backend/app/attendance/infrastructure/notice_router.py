@@ -4,12 +4,12 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
-from sqlalchemy import func, select, true
+from sqlalchemy import func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.attendance.domain.notice_content import response_deadline
 from app.attendance.infrastructure.absence_alert_models import AbsenceStreakAlertModel
-from app.attendance.infrastructure.absence_alert_router import _actor_id, _visible_alerts
+from app.attendance.infrastructure.absence_alert_router import _actor_id, _hr_alert_access, _visible_alerts
 from app.attendance.infrastructure.db_model import AttendanceModel
 from app.attendance.infrastructure.notice_models import NoticeModel
 from app.auth.infrastructure.db_model import UserModel
@@ -42,9 +42,15 @@ class ReturnToWorkMonitoringItem(BaseModel):
     issued_at: datetime
     read_at: datetime | None
     received_at: datetime | None
+    compliance_confirmed_at: datetime | None
+    can_confirm: bool
     work_date: date | None
     clock_in_at: datetime | None
     clock_out_at: datetime | None
+
+
+class ComplianceConfirmation(BaseModel):
+    compliance_confirmed_at: datetime
 
 
 async def _actor_employee(
@@ -93,7 +99,10 @@ async def list_notices(
         rows = (
             await active.session.scalars(
                 select(NoticeModel)
-                .where(NoticeModel.employee_id == employee_id)
+                .where(
+                    NoticeModel.employee_id == employee_id,
+                    or_(NoticeModel.module != "RETURN_TO_WORK", NoticeModel.compliance_confirmed_at.is_(None)),
+                )
                 .order_by(NoticeModel.issued_at.desc(), NoticeModel.id.desc())
             )
         ).all()
@@ -122,8 +131,10 @@ async def list_return_to_work_monitoring(
     async with uow as active:
         if active.session is None:
             raise RuntimeError("UnitOfWork session is not active.")
+        user_id = _actor_id(claims)
+        today = datetime.now(ZoneInfo("Asia/Manila")).date()
         visibility = await _visible_alerts(
-            active.session, _actor_id(claims), datetime.now(ZoneInfo("Asia/Manila")).date(),
+            active.session, user_id, today,
             include_own=False,
         )
         clock_in = func.coalesce(AttendanceModel.corrected_clock_in_at, AttendanceModel.clock_in_at)
@@ -148,6 +159,7 @@ async def list_return_to_work_monitoring(
             select(
                 NoticeModel.id, EmployeeModel.employee_no, EmployeeModel.first_name, EmployeeModel.last_name,
                 NoticeModel.issued_at, NoticeModel.read_at, NoticeModel.received_at,
+                NoticeModel.compliance_confirmed_at, _hr_alert_access(user_id, today).label("can_confirm"),
                 first_attendance.c.work_date, first_attendance.c.clock_in_at, first_attendance.c.clock_out_at,
             )
             .join(
@@ -165,10 +177,54 @@ async def list_return_to_work_monitoring(
                 id=row.id, employee_no=row.employee_no,
                 employee_name=" ".join(part for part in (row.first_name, row.last_name) if part),
                 issued_at=row.issued_at, read_at=row.read_at, received_at=row.received_at,
+                compliance_confirmed_at=row.compliance_confirmed_at, can_confirm=row.can_confirm,
                 work_date=row.work_date, clock_in_at=row.clock_in_at, clock_out_at=row.clock_out_at,
             )
             for row in rows
         ]
+    response.headers["Cache-Control"] = "no-store"
+    return ResponseEnvelope(status="success", data=result)
+
+
+@router.post(
+    "/return-to-work-monitoring/{notice_id}/confirm-compliance",
+    response_model=ResponseEnvelope[ComplianceConfirmation],
+)
+async def confirm_return_to_work_compliance(
+    notice_id: UUID,
+    response: Response,
+    claims: dict = Depends(get_current_user_claims),
+    uow: GenUnitOfWork = Depends(get_unit_of_work),
+):
+    async with uow as active:
+        if active.session is None:
+            raise RuntimeError("UnitOfWork session is not active.")
+        user_id = _actor_id(claims)
+        today = datetime.now(ZoneInfo("Asia/Manila")).date()
+        await _visible_alerts(active.session, user_id, today, include_own=False)
+        notice = await active.session.scalar(
+            select(NoticeModel)
+            .join(
+                AbsenceStreakAlertModel,
+                (AbsenceStreakAlertModel.id == NoticeModel.absence_alert_id)
+                & (AbsenceStreakAlertModel.employee_id == NoticeModel.employee_id),
+            )
+            .where(
+                NoticeModel.id == notice_id,
+                NoticeModel.module == "RETURN_TO_WORK",
+                _hr_alert_access(user_id, today),
+            )
+            .with_for_update(of=NoticeModel)
+        )
+        if notice is None:
+            raise HTTPException(status_code=404, detail="Notice not found.")
+        if notice.received_at is None:
+            raise HTTPException(status_code=409, detail="The employee must acknowledge the notice first.")
+        if notice.compliance_confirmed_at is None:
+            notice.compliance_confirmed_at = datetime.now(timezone.utc)
+            notice.compliance_confirmed_by = user_id
+            await active.session.flush()
+        result = ComplianceConfirmation(compliance_confirmed_at=notice.compliance_confirmed_at)
     response.headers["Cache-Control"] = "no-store"
     return ResponseEnvelope(status="success", data=result)
 

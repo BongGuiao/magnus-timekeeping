@@ -40,6 +40,20 @@ def _actor_id(claims: dict) -> UUID:
         raise HTTPException(status_code=401, detail="Invalid user identity.") from error
 
 
+def _hr_alert_access(user_id: UUID, today: date):
+    return exists(select(UserRoleModel.id).join(
+        RoleModel, RoleModel.id == UserRoleModel.role_id,
+    ).where(
+        UserRoleModel.user_id == user_id,
+        UserRoleModel.effective_from <= today,
+        or_(UserRoleModel.effective_to.is_(None), UserRoleModel.effective_to >= today),
+        or_(UserRoleModel.company_id.is_(None), UserRoleModel.company_id == AbsenceStreakAlertModel.company_id),
+        UserRoleModel.org_unit_id.is_(None),
+        RoleModel.is_active.is_(True),
+        RoleModel.role_code == "HR_ADMIN",
+    ))
+
+
 async def _visible_alerts(
     session: AsyncSession, user_id: UUID, today: date, *,
     own_only: bool = False, include_own: bool = True,
@@ -62,17 +76,7 @@ async def _visible_alerts(
     if own_only:
         return own
     assignment = EmploymentAssignmentModel
-    role_access = exists(select(UserRoleModel.id).join(
-        RoleModel, RoleModel.id == UserRoleModel.role_id,
-    ).where(
-        UserRoleModel.user_id == user_id,
-        UserRoleModel.effective_from <= today,
-        or_(UserRoleModel.effective_to.is_(None), UserRoleModel.effective_to >= today),
-        or_(UserRoleModel.company_id.is_(None), UserRoleModel.company_id == AbsenceStreakAlertModel.company_id),
-        UserRoleModel.org_unit_id.is_(None),
-        RoleModel.is_active.is_(True),
-        RoleModel.role_code == "HR_ADMIN",
-    ))
+    role_access = _hr_alert_access(user_id, today)
     manager_access = exists(select(assignment.id).outerjoin(
         OrgUnit, and_(
             OrgUnit.id == assignment.org_unit_id,
