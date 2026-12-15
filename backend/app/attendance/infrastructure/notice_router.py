@@ -1,17 +1,22 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.attendance.domain.notice_content import response_deadline
+from app.attendance.infrastructure.absence_alert_models import AbsenceStreakAlertModel
+from app.attendance.infrastructure.absence_alert_router import _actor_id, _visible_alerts
+from app.attendance.infrastructure.db_model import AttendanceModel
 from app.attendance.infrastructure.notice_models import NoticeModel
 from app.auth.infrastructure.db_model import UserModel
 from app.auth.infrastructure.dependencies import get_current_user_claims
 from app.core.generics.mapper import ResponseEnvelope
 from app.core.generics.uow import GenUnitOfWork, get_unit_of_work
+from app.filemaintenance.employees.infrastructure.db_model import EmployeeModel
 
 router = APIRouter(prefix="/notices", tags=["Employee Notices"])
 
@@ -28,6 +33,18 @@ class NoticeSummary(BaseModel):
 
 class NoticeDetail(NoticeSummary):
     rendered_html: str
+
+
+class ReturnToWorkMonitoringItem(BaseModel):
+    id: UUID
+    employee_no: str
+    employee_name: str
+    issued_at: datetime
+    read_at: datetime | None
+    received_at: datetime | None
+    work_date: date | None
+    clock_in_at: datetime | None
+    clock_out_at: datetime | None
 
 
 async def _actor_employee(
@@ -94,6 +111,66 @@ async def list_notices(
         ]
     response.headers["Cache-Control"] = "no-store"
     return ResponseEnvelope(status="success", data=notices)
+
+
+@router.get("/return-to-work-monitoring", response_model=ResponseEnvelope[list[ReturnToWorkMonitoringItem]])
+async def list_return_to_work_monitoring(
+    response: Response,
+    claims: dict = Depends(get_current_user_claims),
+    uow: GenUnitOfWork = Depends(get_unit_of_work),
+):
+    async with uow as active:
+        if active.session is None:
+            raise RuntimeError("UnitOfWork session is not active.")
+        visibility = await _visible_alerts(
+            active.session, _actor_id(claims), datetime.now(ZoneInfo("Asia/Manila")).date(),
+            include_own=False,
+        )
+        clock_in = func.coalesce(AttendanceModel.corrected_clock_in_at, AttendanceModel.clock_in_at)
+        first_attendance = (
+            select(
+                AttendanceModel.work_date.label("work_date"),
+                clock_in.label("clock_in_at"),
+                func.coalesce(AttendanceModel.corrected_clock_out_at, AttendanceModel.clock_out_at).label("clock_out_at"),
+            )
+            .join(UserModel, UserModel.id == AttendanceModel.user_id)
+            .where(
+                UserModel.employee_id == NoticeModel.employee_id,
+                AttendanceModel.record_status == "VALID",
+                clock_in > NoticeModel.received_at,
+            )
+            .order_by(clock_in, AttendanceModel.id)
+            .limit(1)
+            .correlate(NoticeModel)
+            .lateral()
+        )
+        rows = (await active.session.execute(
+            select(
+                NoticeModel.id, EmployeeModel.employee_no, EmployeeModel.first_name, EmployeeModel.last_name,
+                NoticeModel.issued_at, NoticeModel.read_at, NoticeModel.received_at,
+                first_attendance.c.work_date, first_attendance.c.clock_in_at, first_attendance.c.clock_out_at,
+            )
+            .join(
+                AbsenceStreakAlertModel,
+                (AbsenceStreakAlertModel.id == NoticeModel.absence_alert_id)
+                & (AbsenceStreakAlertModel.employee_id == NoticeModel.employee_id),
+            )
+            .join(EmployeeModel, EmployeeModel.id == NoticeModel.employee_id)
+            .outerjoin(first_attendance, true())
+            .where(NoticeModel.module == "RETURN_TO_WORK", visibility)
+            .order_by(NoticeModel.issued_at.desc(), NoticeModel.id.desc())
+        )).all()
+        result = [
+            ReturnToWorkMonitoringItem(
+                id=row.id, employee_no=row.employee_no,
+                employee_name=" ".join(part for part in (row.first_name, row.last_name) if part),
+                issued_at=row.issued_at, read_at=row.read_at, received_at=row.received_at,
+                work_date=row.work_date, clock_in_at=row.clock_in_at, clock_out_at=row.clock_out_at,
+            )
+            for row in rows
+        ]
+    response.headers["Cache-Control"] = "no-store"
+    return ResponseEnvelope(status="success", data=result)
 
 
 @router.get("/{notice_id}", response_model=ResponseEnvelope[NoticeDetail])

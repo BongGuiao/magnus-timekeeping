@@ -40,7 +40,10 @@ def _actor_id(claims: dict) -> UUID:
         raise HTTPException(status_code=401, detail="Invalid user identity.") from error
 
 
-async def _visible_alerts(session: AsyncSession, user_id: UUID, today: date, *, own_only: bool = False):
+async def _visible_alerts(
+    session: AsyncSession, user_id: UUID, today: date, *,
+    own_only: bool = False, include_own: bool = True,
+):
     user = await session.scalar(select(UserModel).where(
         UserModel.id == user_id,
         UserModel.is_active.is_(True),
@@ -84,7 +87,7 @@ async def _visible_alerts(session: AsyncSession, user_id: UUID, today: date, *, 
         *active_assignment_conditions(today),
         or_(assignment.supervisor_employee_id == actor_employee_id, OrgUnit.manager_employee_id == actor_employee_id),
     )) if actor_employee_id is not None else False
-    return or_(own, role_access, manager_access)
+    return or_(own if include_own else False, role_access, manager_access)
 
 
 @router.get("", response_model=ResponseEnvelope[list[AbsenceAlert]])

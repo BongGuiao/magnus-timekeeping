@@ -118,6 +118,25 @@ test('compact overview displays counts and invokes accessible review actions', (
   assert.equal(clicked, true)
 })
 
+test('return-to-work monitoring is scoped to HR and team dashboards and shares the review panel', () => {
+  for (const [role, code, admin] of [['administrator', 'HR_ADMIN', true], ['supervisor', 'SUPERVISOR', false]]) {
+    const render = dashboard(role, [], admin, undefined, {}, code)
+    const { overview } = render()
+    const item = overview.props.reviews.find((review) => review.id === 'return-to-work-notices')
+    assert.ok(item)
+    item.onClick()
+    const result = render()
+    assert.equal(result.overview.props.reviews.find((review) => review.id === item.id).open, true)
+    assert.match(result.html, /data-component="ReturnToWorkNotices"/)
+    result.overview.props.reviews.find((review) => review.id === item.id).onClick()
+    assert.doesNotMatch(render().html, /data-component="ReturnToWorkNotices"/)
+  }
+  const employee = dashboard('employee', [], false, undefined, {}, 'EMPLOYEE')()
+  assert.equal(employee.overview.props.reviews.some((review) => review.id === 'return-to-work-notices'), false)
+  const administrator = dashboard('administrator', [], true, undefined, {}, 'ADMIN')()
+  assert.equal(administrator.overview.props.reviews.some((review) => review.id === 'return-to-work-notices'), false)
+})
+
 test('HR Admin actions are in the review queue and share its single-panel behavior', () => {
   const render = dashboard('administrator', [], true, undefined, {}, 'HR_ADMIN')
   let { overview, html } = render()
@@ -200,7 +219,7 @@ for (const role of ['supervisor', 'manager']) {
   test(`${role} groups permitted reviews, removes hero and duplicate leave card, and collapses reports`, () => {
     const { tree, overview, html } = dashboard(role, permissions)()
     assert.deepEqual(Array.from(overview.props.reviews, (item) => item.id),
-      [...(role === 'supervisor' ? ['leave-reversal', 'overtime-reversal'] : []),
+      ['return-to-work-notices', ...(role === 'supervisor' ? ['leave-reversal', 'overtime-reversal'] : []),
         'leave', 'invalid', 'overtime', 'ob', 'correction', 'offline', ...(role === 'supervisor' ? ['locations'] : [])])
     assert.equal(overview.props.metrics.length, 5)
     assert.equal(overview.props.metrics.find((item) => item.id === 'missing-in').label, 'Recorded absences')
@@ -217,7 +236,7 @@ for (const role of ['supervisor', 'manager']) {
 test('permission-limited team dashboard omits ungranted metrics and approval actions', () => {
   const { overview } = dashboard('manager', ['overtime.approve_team'])()
   assert.deepEqual(Array.from(overview.props.metrics, (item) => item.id), ['absence-alerts'])
-  assert.deepEqual(Array.from(overview.props.reviews, (item) => item.id), ['overtime'])
+  assert.deepEqual(Array.from(overview.props.reviews, (item) => item.id), ['return-to-work-notices', 'overtime'])
   const adminPreview = dashboard('supervisor', permissions, true)().overview
   assert.ok(!adminPreview.props.reviews.some((item) => item.id === 'devices'))
 })

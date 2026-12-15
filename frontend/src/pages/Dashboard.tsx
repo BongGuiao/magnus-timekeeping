@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import AttendanceDeadlines from '../components/common/AttendanceDeadlines'
 import AbsenceAlerts, { useAbsenceAlerts } from '../components/dashboard/AbsenceAlerts'
+import ReturnToWorkNotices from '../components/dashboard/ReturnToWorkNotices'
 import DataTable, { type DataTableColumn } from '../components/common/DataTable'
 import AttendanceCorrectionsPanel from '../components/dashboard/AttendanceCorrectionsPanel'
 import TeamOverview, { type TeamOverviewItem } from '../components/dashboard/TeamOverview'
@@ -232,6 +233,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
   const regularization = useRegularizationDashboard(isHrAdminDashboard)
   const absenceAlerts = useAbsenceAlerts()
   const [isAbsenceAlertsOpen, setIsAbsenceAlertsOpen] = useState(false)
+  const [isReturnToWorkOpen, setIsReturnToWorkOpen] = useState(false)
   const [pendingDevices, setPendingDevices] = useState<DeviceRecord[]>([])
   const [isLoadingDevices, setIsLoadingDevices] = useState(isAdmin)
   const [hasLoadedDevices, setHasLoadedDevices] = useState(false)
@@ -325,6 +327,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
       setIsOvertimeReversalOpen(false)
       setIsPunchedEmployeesOpen(false)
       setIsAbsenceAlertsOpen(false)
+      setIsReturnToWorkOpen(false)
     }
     window.addEventListener('dashboard-role-change', updateRole)
     return () => window.removeEventListener('dashboard-role-change', updateRole)
@@ -1042,6 +1045,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
 
   function closeTeamReviews() {
     setIsAbsenceAlertsOpen(false)
+    setIsReturnToWorkOpen(false)
     setEmployeePanel(null)
     setAdminPanel(null)
     setIsOfflineReviewOpen(false)
@@ -1106,6 +1110,12 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
   }
   if (isTeamDashboard) teamMetrics.push(absenceAlertMetric)
   const teamReviews: TeamOverviewItem[] = []
+  const returnToWorkReview: TeamOverviewItem = {
+    id: 'return-to-work-notices', label: 'Return-to-work notices',
+    open: isReturnToWorkOpen, controls: 'return-to-work-notices',
+    onClick: () => toggleTeamReview(isReturnToWorkOpen, () => setIsReturnToWorkOpen(true)),
+  }
+  if (isTeamDashboard) teamReviews.push(returnToWorkReview)
   if (isSupervisorReturnDashboard) {
     teamReviews.push({
       id: 'leave-reversal', label: 'Return approved leave for approval',
@@ -1265,6 +1275,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     onClick: () => toggleTeamReview(isPunchEditOpen, () => setIsPunchEditOpen(true)),
   })
   const adminReviews: TeamOverviewItem[] = []
+  if (isHrAdminDashboard) adminReviews.push(returnToWorkReview)
   if (canReviewTeamLeave && canReadOrgAttendance) adminReviews.push({
     id: 'leave', label: 'All pending leave',
     value: isLoadingAdminDashboard ? '…' : adminDashboardError ? 'Unavailable' : adminDashboardSnapshot?.pending_leaves.length ?? '—',
@@ -1351,6 +1362,9 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
 
         {isAbsenceAlertsOpen && (
           <AbsenceAlerts state={absenceAlerts} onClose={() => setIsAbsenceAlertsOpen(false)} />
+        )}
+        {isReturnToWorkOpen && (isTeamDashboard || isHrAdminDashboard) && (
+          <ReturnToWorkNotices onClose={() => setIsReturnToWorkOpen(false)} />
         )}
         {isHrAdminDashboard && canReadOrgAttendance && isPunchEditOpen && <HRPunchEditPanel onClose={() => setIsPunchEditOpen(false)} />}
         {isHrAdminDashboard && isRegularizationOpen && <RegularizationDashboard state={regularization} />}
