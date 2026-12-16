@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
-from sqlalchemy import func, or_, select, true
+from sqlalchemy import false, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.attendance.domain.notice_content import response_deadline
@@ -12,6 +12,11 @@ from app.attendance.infrastructure.absence_alert_models import AbsenceStreakAler
 from app.attendance.infrastructure.absence_alert_router import _actor_id, _hr_alert_access, _visible_alerts
 from app.attendance.infrastructure.db_model import AttendanceModel
 from app.attendance.infrastructure.notice_models import NoticeModel
+from app.auth.infrastructure.approval_routing import (
+    ApprovalRoutingError,
+    active_org_unit_manager_condition,
+    resolve_org_unit_approver,
+)
 from app.auth.infrastructure.db_model import UserModel
 from app.auth.infrastructure.dependencies import get_current_user_claims
 from app.core.generics.mapper import ResponseEnvelope
@@ -70,6 +75,23 @@ async def _actor_employee(
     if employee_id is None:
         raise HTTPException(status_code=403, detail="An active employee account is required.")
     return user_id, employee_id
+
+
+async def _active_actor_employee_id(session: AsyncSession, user_id: UUID) -> UUID | None:
+    user = await session.scalar(select(UserModel).where(
+        UserModel.id == user_id,
+        UserModel.is_active.is_(True),
+        UserModel.account_status == "ACTIVE",
+    ))
+    if user is None:
+        raise HTTPException(status_code=403, detail="Your account is not active.")
+    if user.employee_id is None:
+        return None
+    return await session.scalar(select(EmployeeModel.id).where(
+        EmployeeModel.id == user.employee_id,
+        EmployeeModel.is_active.is_(True),
+        EmployeeModel.record_status == "ACTIVE",
+    ))
 
 
 async def _owned_notice(
@@ -133,9 +155,12 @@ async def list_return_to_work_monitoring(
             raise RuntimeError("UnitOfWork session is not active.")
         user_id = _actor_id(claims)
         today = datetime.now(ZoneInfo("Asia/Manila")).date()
-        visibility = await _visible_alerts(
-            active.session, user_id, today,
-            include_own=False,
+        actor_employee_id = await _active_actor_employee_id(active.session, user_id)
+        hr_access = _hr_alert_access(user_id, today)
+        visibility = or_(
+            hr_access,
+            active_org_unit_manager_condition(actor_employee_id, today, approval_only=True)
+            if actor_employee_id is not None else false(),
         )
         clock_in = func.coalesce(AttendanceModel.corrected_clock_in_at, AttendanceModel.clock_in_at)
         first_attendance = (
@@ -157,9 +182,9 @@ async def list_return_to_work_monitoring(
         )
         rows = (await active.session.execute(
             select(
-                NoticeModel.id, EmployeeModel.employee_no, EmployeeModel.first_name, EmployeeModel.last_name,
+                NoticeModel.id, NoticeModel.employee_id, EmployeeModel.employee_no, EmployeeModel.first_name, EmployeeModel.last_name,
                 NoticeModel.issued_at, NoticeModel.read_at, NoticeModel.received_at,
-                NoticeModel.compliance_confirmed_at, _hr_alert_access(user_id, today).label("can_confirm"),
+                NoticeModel.compliance_confirmed_at, hr_access.label("can_confirm"),
                 first_attendance.c.work_date, first_attendance.c.clock_in_at, first_attendance.c.clock_out_at,
             )
             .join(
@@ -172,6 +197,18 @@ async def list_return_to_work_monitoring(
             .where(NoticeModel.module == "RETURN_TO_WORK", visibility)
             .order_by(NoticeModel.issued_at.desc(), NoticeModel.id.desc())
         )).all()
+        if actor_employee_id is not None:
+            approvers: dict[UUID, UUID | None] = {}
+            for employee_id in {row.employee_id for row in rows if not row.can_confirm}:
+                try:
+                    approver = await resolve_org_unit_approver(active.session, employee_id, today, None)
+                    approvers[employee_id] = approver.employee_id
+                except ApprovalRoutingError:
+                    approvers[employee_id] = None
+            rows = [
+                row for row in rows
+                if row.can_confirm or approvers.get(row.employee_id) == actor_employee_id
+            ]
         result = [
             ReturnToWorkMonitoringItem(
                 id=row.id, employee_no=row.employee_no,

@@ -1,17 +1,16 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI
-from sqlalchemy import text
+from sqlalchemy import text, true
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 import unittest
 
 from app.attendance.infrastructure import notice_router
-from app.attendance.infrastructure.absence_alert_models import AbsenceStreakAlertModel
 from app.attendance.infrastructure.notice_models import NoticeModel
 from app.auth.infrastructure.dependencies import get_current_user_claims
 from app.core.config import settings
@@ -56,7 +55,11 @@ class EmployeeNoticeTests(unittest.IsolatedAsyncioTestCase):
             "effective_from date, effective_to date, separation_date date)"
         ))
         await self.connection.execute(text(
-            "CREATE TEMP TABLE org_units (id uuid PRIMARY KEY, company_id uuid, manager_employee_id uuid, "
+            "CREATE TEMP TABLE org_units (id uuid PRIMARY KEY, company_id uuid, parent_org_unit_id uuid, "
+            "org_unit_code text, org_unit_name text, org_unit_type text, manager_employee_id uuid, "
+            "manager_is_approver boolean DEFAULT true, excluded_approval_org_unit_ids uuid[] DEFAULT '{}', "
+            "cost_center_code text, created_at timestamptz, created_by uuid, updated_at timestamptz, "
+            "updated_by uuid, row_version int, deleted_by uuid, "
             "is_active boolean, status text, deleted_at timestamptz, effective_from date, effective_to date)"
         ))
         await self.connection.execute(text(
@@ -218,12 +221,9 @@ class EmployeeNoticeTests(unittest.IsolatedAsyncioTestCase):
                 {"id": uuid4(), "user_id": self.user_id, "work_date": start.date(),
                  "status": status, "start": start, "end": end, "corrected": corrected, "corrected_end": corrected_end},
             )
-        visibility = AsyncMock(return_value=AbsenceStreakAlertModel.employee_id == self.employee_id)
-        with patch.object(notice_router, "_visible_alerts", visibility):
+        with patch.object(notice_router, "_hr_alert_access", lambda *args: true()):
             response = await self.client.get("/notices/return-to-work-monitoring")
         self.assertEqual(response.status_code, 200, response.text)
-        visibility.assert_awaited_once()
-        self.assertFalse(visibility.await_args.kwargs["include_own"])
         items = {item["id"]: item for item in response.json()["data"]}
         self.assertEqual(set(items), {str(notice.id) for notice in notices})
         first = items[str(notices[0].id)]
@@ -248,7 +248,7 @@ class EmployeeNoticeTests(unittest.IsolatedAsyncioTestCase):
             "INSERT INTO pg_temp.roles (id, role_code, is_active) VALUES (:id, 'HR_ADMIN', true)"
         ), {"id": role_id})
         actors = {}
-        for name in ("hr", "other_hr", "supervisor", "unrelated"):
+        for name in ("hr", "other_hr", "supervisor", "legacy_supervisor", "parent_manager", "unrelated"):
             employee_id, user_id = uuid4(), uuid4()
             actors[name] = (employee_id, user_id)
             await self.session.execute(text("INSERT INTO pg_temp.employees (id) VALUES (:id)"), {"id": employee_id})
@@ -261,15 +261,28 @@ class EmployeeNoticeTests(unittest.IsolatedAsyncioTestCase):
                 "INSERT INTO pg_temp.user_roles (id, user_id, role_id, company_id, effective_from) "
                 "VALUES (:id, :user, :role, :company, '2020-01-01')"
             ), {"id": uuid4(), "user": actors[name][1], "role": role_id, "company": assigned_company})
+        parent_unit, unit = uuid4(), uuid4()
+        for unit_id, parent_id, manager in (
+            (parent_unit, None, actors["parent_manager"][0]),
+            (unit, parent_unit, actors["supervisor"][0]),
+        ):
+            await self.session.execute(text(
+                "INSERT INTO pg_temp.org_units (id, company_id, parent_org_unit_id, manager_employee_id, "
+                "is_active, status, effective_from) "
+                "VALUES (:id, :company, :parent, :manager, true, 'ACTIVE', '2020-01-01')"
+            ), {"id": unit_id, "company": company, "parent": parent_id, "manager": manager})
         await self.session.execute(text(
             "INSERT INTO pg_temp.employment_assignments "
-            "(id, employee_id, company_id, supervisor_employee_id, is_active, status, effective_from) "
-            "VALUES (:id, :employee, :company, :supervisor, true, 'ACTIVE', '2020-01-01')"
-        ), {"id": uuid4(), "employee": self.employee_id, "company": company, "supervisor": actors["supervisor"][0]})
+            "(id, employee_id, company_id, org_unit_id, supervisor_employee_id, is_active, status, effective_from) "
+            "VALUES (:id, :employee, :company, :unit, :supervisor, true, 'ACTIVE', '2020-01-01')"
+        ), {"id": uuid4(), "employee": self.employee_id, "company": company, "unit": unit,
+            "supervisor": actors["legacy_supervisor"][0]})
         await self.session.flush()
         for name, user_id, allowed in (
             ("hr", actors["hr"][1], True),
             ("supervisor", actors["supervisor"][1], True),
+            ("legacy_supervisor", actors["legacy_supervisor"][1], False),
+            ("parent_manager", actors["parent_manager"][1], False),
             ("other_hr", actors["other_hr"][1], False),
             ("unrelated", actors["unrelated"][1], False),
             ("employee", self.user_id, False),
