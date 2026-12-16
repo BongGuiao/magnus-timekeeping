@@ -370,6 +370,9 @@ async def _recalculate_attendance_for_emergency_schedule(
     )
     metadata = dict(attendance.punch_metadata or {})
     metadata["schedule_context"] = schedule_context
+    # Stale baselines would make later range recalculation revert to the replaced schedule.
+    metadata.pop("recalculation_baseline_expected_clock_in_at", None)
+    metadata.pop("recalculation_baseline_expected_clock_out_at", None)
     attendance.schedule_template_id = template.id
     attendance.expected_clock_in_at = expected_start
     attendance.expected_clock_out_at = expected_end

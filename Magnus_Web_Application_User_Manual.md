@@ -130,7 +130,7 @@ Deploy the backend and web changes together: older web versions submit elapsed m
 
 Use this when you finished your job order early and clocked out before your scheduled end. Clock in and out as usual; the incentive is filed afterwards.
 
-1. On the employee Dashboard choose **Apply for Early-Out Incentive (Lineman Only)** (web), or **Early-out incentive** in the mobile menu. Only completed, valid, unlocked attendance days with late or undertime minutes in your current payroll cutoff can be filed. Previous cutoff days cannot be filed even if their filing deadline is still open.
+1. On the employee Dashboard choose **Apply for Early-Out Incentive (Lineman Only)** (web), or **Early-out incentive (Lineman Only)** in the mobile menu. Only completed, valid, unlocked attendance days with late or undertime minutes in your current payroll cutoff can be filed. Previous cutoff days cannot be filed even if their filing deadline is still open.
 
 2. Select the day, then enter the **Job order reference** and **Accomplishment remarks**. Both are required. The late and undertime minutes come from the attendance record and cannot be edited. Submit for approval.
 
