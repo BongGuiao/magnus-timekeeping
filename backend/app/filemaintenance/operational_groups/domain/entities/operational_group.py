@@ -10,5 +10,6 @@ class OperationalGroupEntity:
     display_name: str
     sort_order: int
     is_active: bool
+    early_out_incentive_enabled: bool | None = False
     deleted_at: datetime | None = None
     deleted_by: UUID | None = None

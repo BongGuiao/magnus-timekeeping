@@ -8,11 +8,14 @@ export interface OperationalGroup {
   display_name: string
   sort_order: number
   is_active: boolean
+  early_out_incentive_enabled?: boolean
   deleted_at?: string | null
   deleted_by?: string | null
 }
 
-export type OperationalGroupUpdatePayload = Pick<OperationalGroup, 'display_name' | 'sort_order' | 'is_active'>
+export type OperationalGroupUpdatePayload = Pick<
+  OperationalGroup, 'display_name' | 'sort_order' | 'is_active' | 'early_out_incentive_enabled'
+>
 
 export const OPERATIONAL_GROUPS_CHANGED_EVENT = 'operational-groups-changed'
 

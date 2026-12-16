@@ -13,6 +13,14 @@ from app.attendance.domain.worked_minutes import payroll_undertime_minutes
 from app.attendance.infrastructure.attendance_merge_queries import not_merged_source
 from app.attendance.infrastructure.db_model import AttendanceModel
 from app.attendance.infrastructure.incentive_db_model import EarlyOutIncentiveApplicationModel
+from app.attendance.infrastructure.incentive_eligibility import (
+    APPROVE_PERMISSION,
+    NOT_ENTITLED_DETAIL,
+    SUBMIT_PERMISSION,
+    application_company_uses_incentive,
+    incentive_entitled_on,
+    is_incentive_entitled,
+)
 from app.attendance.infrastructure.overtime_repository import current_overtime_cutoff_statement
 from app.audit.infrastructure.dependencies import get_audit_es_client
 from app.audit.service import log_entity_action
@@ -38,8 +46,6 @@ router = APIRouter(prefix="/attendance/early-out-incentives", tags=["Early-Out I
 
 MANILA = ZoneInfo("Asia/Manila")
 RESOURCE_TYPE = "early_out_incentive"
-SUBMIT_PERMISSION = "incentive.submit_own"
-APPROVE_PERMISSION = "incentive.approve_team"
 OPEN_STATUSES = ("PENDING", "APPROVED")
 
 
@@ -153,6 +159,7 @@ def _reviewer(claims: dict) -> tuple[UUID, bool, UUID | None]:
 
 
 def _reviewer_scope(is_hr_admin: bool, reviewer_employee_id: UUID | None):
+    # HR Admin sees every pending incentive; other approvers only those routed to them through the org unit.
     if is_hr_admin:
         scope = true()
     else:
@@ -161,7 +168,9 @@ def _reviewer_scope(is_hr_admin: bool, reviewer_employee_id: UUID | None):
         )
     if reviewer_employee_id is not None:
         scope = scope & (EarlyOutIncentiveApplicationModel.employee_id != reviewer_employee_id)
-    return scope
+    return scope & application_company_uses_incentive(
+        EarlyOutIncentiveApplicationModel.employee_id, EarlyOutIncentiveApplicationModel.work_date,
+    )
 
 
 async def _employee_for_user(session, user_id: UUID, *, lock: bool = False) -> EmployeeModel:
@@ -298,6 +307,7 @@ async def get_incentive_options(
                 _eligible_attendance(employee.id)
                 .where(
                     _no_open_application(),
+                    incentive_entitled_on(employee.id, AttendanceModel.work_date),
                     AttendanceModel.work_date >= cutoff.period_start,
                     AttendanceModel.work_date <= cutoff.period_end,
                 )
@@ -305,6 +315,8 @@ async def get_incentive_options(
                 .limit(60)
             )
         ).all()
+        if not records and not await is_incentive_entitled(session, employee.id, ph_today(utc_now())):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=NOT_ENTITLED_DETAIL)
         options = []
         for record in records:
             late, undertime = _excused_minutes(record)
@@ -371,6 +383,8 @@ async def create_incentive_application(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Completed, unlocked attendance was not found for your account.",
             )
+        if not await is_incentive_entitled(session, employee.id, record.work_date):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=NOT_ENTITLED_DETAIL)
         cutoff = await _current_filing_cutoff(session, employee.id, lock=True)
         if not cutoff.period_start <= record.work_date <= cutoff.period_end:
             raise HTTPException(

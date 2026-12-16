@@ -163,6 +163,7 @@ function App() {
         if (!isCurrent) return
         localStorage.setItem('role_codes', JSON.stringify(authorization.role_codes))
         localStorage.setItem('permission_codes', JSON.stringify(authorization.permission_codes))
+        localStorage.setItem('feature_codes', JSON.stringify(authorization.feature_codes ?? []))
         if (authorization.employee_code) {
           localStorage.setItem('employee_code', authorization.employee_code)
         } else {
@@ -173,6 +174,7 @@ function App() {
       .catch(() => {
         if (!isCurrent) return
         localStorage.removeItem('permission_codes')
+        localStorage.removeItem('feature_codes')
         setView('dashboard')
         setOpenViews(['dashboard'])
         sessionStorage.setItem('open_views', JSON.stringify(['dashboard']))

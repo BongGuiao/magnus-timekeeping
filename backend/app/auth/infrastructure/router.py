@@ -32,7 +32,16 @@ from app.auth.infrastructure.dependencies import (
     require_role,
 )
 from app.auth.domain.entities.user import DEFAULT_SIGNUP_ROLE_CODE, Role
+from app.attendance.application.clock import ph_today, utc_now
+from app.attendance.infrastructure.incentive_eligibility import (
+    APPROVE_PERMISSION as INCENTIVE_APPROVE_PERMISSION,
+    FEATURE_CODE as INCENTIVE_FEATURE_CODE,
+    SUBMIT_PERMISSION as INCENTIVE_SUBMIT_PERMISSION,
+    is_user_incentive_entitled,
+    user_sees_incentive_feature,
+)
 from app.core.generics.mapper import ResponseEnvelope
+from app.core.generics.uow import GenUnitOfWork, get_unit_of_work
 from app.auth.infrastructure.password_router import router as password_router
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -77,6 +86,8 @@ class CurrentAuthorizationSchema(BaseModel):
     role_codes: list[str]
     permission_codes: list[str]
     employee_code: str | None = None
+    # Optional modules switched on for the user's company; absent modules stay invisible.
+    feature_codes: list[str] = []
 
 
 @router.get(
@@ -86,6 +97,7 @@ class CurrentAuthorizationSchema(BaseModel):
 async def get_my_authorization(
     claims: dict = Depends(get_current_user_claims),
     use_case: GetCurrentAuthorizationUseCase = Depends(get_current_authorization_use_case),
+    uow: GenUnitOfWork = Depends(get_unit_of_work),
 ):
     try:
         user_id = UUID(str(claims["sub"]))
@@ -95,12 +107,24 @@ async def get_my_authorization(
             detail="Invalid user identity in authentication token.",
         ) from error
     authorization: CurrentAuthorization = await use_case.execute(user_id)
+    today = ph_today(utc_now())
+    async with uow as active:
+        if active.session is None:
+            raise RuntimeError("UnitOfWork session is not active.")
+        incentive_feature = await user_sees_incentive_feature(active.session, user_id, today)
+        entitled = incentive_feature and await is_user_incentive_entitled(active.session, user_id, today)
+    hidden = set()
+    if not entitled:
+        hidden.add(INCENTIVE_SUBMIT_PERMISSION)
+    if not incentive_feature:
+        hidden.add(INCENTIVE_APPROVE_PERMISSION)
     return ResponseEnvelope(
         status="success",
         data=CurrentAuthorizationSchema(
             role_codes=authorization.role_codes,
-            permission_codes=authorization.permission_codes,
+            permission_codes=[code for code in authorization.permission_codes if code not in hidden],
             employee_code=authorization.employee_code,
+            feature_codes=[INCENTIVE_FEATURE_CODE] if incentive_feature else [],
         ),
     )
 

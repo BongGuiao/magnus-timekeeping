@@ -30,12 +30,14 @@ export function useLogin(options: UseLoginOptions = {}) {
       const authorization = await fetchCurrentAuthorization()
       localStorage.setItem('role_codes', JSON.stringify(authorization.role_codes))
       localStorage.setItem('permission_codes', JSON.stringify(authorization.permission_codes))
+      localStorage.setItem('feature_codes', JSON.stringify(authorization.feature_codes ?? []))
       options.onSuccess?.(result)
     } catch (err) {
       localStorage.removeItem('access_token')
       localStorage.removeItem('role')
       localStorage.removeItem('role_codes')
       localStorage.removeItem('permission_codes')
+      localStorage.removeItem('feature_codes')
       localStorage.removeItem('employee_code')
       setError(err instanceof Error ? err.message : 'Login failed. Please try again.')
     } finally {

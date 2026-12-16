@@ -64,6 +64,15 @@ export function hasPermission(permissionCode: string): boolean {
   return getPermissionCodes().includes(permissionCode)
 }
 
+export function hasFeature(featureCode: string): boolean {
+  try {
+    const featureCodes: unknown = JSON.parse(localStorage.getItem('feature_codes') ?? '[]')
+    return Array.isArray(featureCodes) && featureCodes.includes(featureCode)
+  } catch {
+    return false
+  }
+}
+
 export function hasAnyPermission(permissionCodes: string[]): boolean {
   const grantedPermissions = new Set(getPermissionCodes())
   return permissionCodes.some((permissionCode) => grantedPermissions.has(permissionCode))

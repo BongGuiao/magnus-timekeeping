@@ -64,6 +64,7 @@ function dashboard(role, permissions, admin = false, onNavigate, apiOverrides = 
       getAvailableRoleCodes: () => [roleCode],
       normalizeDashboardRole: (value) => value,
       hasPermission: (permission) => permissions.includes(permission),
+      hasFeature: (code) => (apiOverrides.features ?? ['early_out_incentive']).includes(code),
       hasAnyPermission: (values) => values.some((permission) => permissions.includes(permission)),
     },
     '../lib/attendanceApi': { fetchSupervisorInvalidAttendance: async () => [], ...apiOverrides.attendance },
@@ -471,11 +472,11 @@ test('Employee uses the compact colored overview with permission-gated filing an
   assert.ok(!html.includes('data-component="RecentAttendanceTable"'))
 })
 
-test('employee incentive action identifies linemen and opens the application', () => {
+test('employee incentive action opens the application', () => {
   const navigated = []
   const { overview } = dashboard('employee', ['incentive.submit_own'], false, (view) => navigated.push(view))()
   const action = overview.props.reviews.find((item) => item.id === 'incentive')
-  assert.equal(action.label, 'Apply for Early-Out Incentive (Lineman Only)')
+  assert.equal(action.label, 'Apply for Early-Out Incentive')
   action.onClick()
   assert.deepEqual(navigated, ['early-out-incentive'])
 })
@@ -528,6 +529,18 @@ test('supervisor and HR admin dashboards retain permitted team reviews', () => {
     for (const id of expected) {
       assert.ok(overview.props.reviews.some((item) => item.id === id), `${code}: ${id}`)
     }
+  }
+})
+
+test('early-out incentive review box is hidden for supervisors and HR when the company feature is off', () => {
+  for (const [role, code, permissionCodes] of [
+    ['supervisor', 'SUPERVISOR', ['incentive.approve_team']],
+    ['administrator', 'HR_ADMIN', []],
+  ]) {
+    const has = (features) => dashboard(role, permissionCodes, false, undefined, { features }, code)()
+      .overview.props.reviews.some((item) => item.id === 'incentive')
+    assert.equal(has(['early_out_incentive']), true, `${code}: feature on`)
+    assert.equal(has([]), false, `${code}: feature off`)
   }
 })
 

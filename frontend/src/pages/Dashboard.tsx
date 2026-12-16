@@ -61,6 +61,7 @@ import {
   getSelectedDashboardRole,
   getSelectedDashboardRoleCode,
   hasAnyPermission,
+  hasFeature,
   hasPermission,
   normalizeDashboardRole,
   type DashboardRole,
@@ -223,7 +224,8 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
   const canReviewTeamAttendance = hasPermission('attendance.read_team')
   const canReviewTeamOvertime = hasPermission('overtime.approve_team') || isHrAdminDashboard
   const canReviewTeamOfficialBusiness = hasPermission('official_business.approve_team')
-  const canReviewIncentives = hasPermission('incentive.approve_team') || isHrAdminDashboard
+  const canReviewIncentives = hasFeature('early_out_incentive')
+    && (hasPermission('incentive.approve_team') || isHrAdminDashboard)
   const canReadOrgAttendance = hasPermission('attendance.read_org')
   const canResolveAttendanceExceptions = role === 'administrator'
     && roleCode === 'HR_ADMIN' && canReadOrgAttendance
@@ -1230,7 +1232,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     onClick: () => onNavigate?.('official-business'),
   })
   if (hasPermission('incentive.submit_own')) employeeActions.push({
-    id: 'incentive', label: 'Apply for Early-Out Incentive (Lineman Only)', open: false,
+    id: 'incentive', label: 'Apply for Early-Out Incentive', open: false,
     onClick: () => onNavigate?.('early-out-incentive'),
   })
   if (hasPermission('payroll.read_own')) employeeActions.push({

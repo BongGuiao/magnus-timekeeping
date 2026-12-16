@@ -27,9 +27,12 @@ const groupSchema = z.object({
   display_name: z.string().trim().min(1, 'Display name is required.').max(50),
   sort_order: z.number().int().min(0, 'Sort order must be zero or greater.'),
   is_active: z.boolean(),
+  early_out_incentive_enabled: z.boolean(),
 })
 type GroupFormValues = z.infer<typeof groupSchema>
-const emptyGroup: GroupFormValues = { operational_group: '', display_name: '', sort_order: 0, is_active: true }
+const emptyGroup: GroupFormValues = {
+  operational_group: '', display_name: '', sort_order: 0, is_active: true, early_out_incentive_enabled: false,
+}
 const inputClassName = 'mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-100'
 const labelClassName = 'text-xs font-semibold text-slate-700'
 
@@ -53,6 +56,8 @@ function CompanyOperationalGroups({ companyId, employeeName, onNavigate, onLogge
   const [reloadKey, setReloadKey] = useState(0)
   const [showDeleted, setShowDeleted] = useState(false)
   const [changingCode, setChangingCode] = useState<string | null>(null)
+  // The server only returns this field for companies that have the feature switched on.
+  const incentiveVisible = groups.some((group) => typeof group.early_out_incentive_enabled === 'boolean')
 
   useEffect(() => {
     let isCurrent = true
@@ -119,7 +124,10 @@ function CompanyOperationalGroups({ companyId, employeeName, onNavigate, onLogge
       return
     }
     try {
-      const payload = { display_name: values.display_name, sort_order: values.sort_order, is_active: values.is_active }
+      const payload = {
+        display_name: values.display_name, sort_order: values.sort_order, is_active: values.is_active,
+        ...(incentiveVisible ? { early_out_incentive_enabled: values.early_out_incentive_enabled } : {}),
+      }
       const saved = editingGroup
         ? await updateOperationalGroup(companyId, editingGroup.operational_group, payload)
         : await createOperationalGroup({ ...payload, company_id: companyId, operational_group: code })
@@ -141,6 +149,10 @@ function CompanyOperationalGroups({ companyId, employeeName, onNavigate, onLogge
     { key: 'name', header: 'Display name', value: (group) => group.display_name },
     { key: 'order', header: 'Order', value: (group) => group.sort_order },
     { key: 'status', header: 'Status', value: (group) => group.deleted_at ? 'Deleted' : group.is_active ? 'Active' : 'Inactive' },
+    ...(incentiveVisible ? [{
+      key: 'incentive', header: 'Early Time Out Incentive',
+      value: (group: OperationalGroup) => group.early_out_incentive_enabled ? 'Entitled' : 'Not entitled',
+    }] : []),
     { key: 'deleted', header: 'Deleted at', value: (group) => group.deleted_at ?? '' },
     {
       key: 'actions', header: '', value: () => '', sortable: false, searchable: false,
@@ -207,7 +219,9 @@ function CompanyOperationalGroups({ companyId, employeeName, onNavigate, onLogge
         )}
       </main>
       <FormModal<GroupFormValues> isOpen={isFormOpen} title={editingGroup ? 'Edit operational group' : 'Add operational group'}
-        defaultValues={editingGroup ?? emptyGroup} resetKey={`${companyId}:${editingGroup?.operational_group ?? 'new'}`}
+        defaultValues={editingGroup
+          ? { ...editingGroup, early_out_incentive_enabled: Boolean(editingGroup.early_out_incentive_enabled) }
+          : emptyGroup} resetKey={`${companyId}:${editingGroup?.operational_group ?? 'new'}`}
         resolver={zodResolver(groupSchema)} submitLabel={editingGroup ? 'Save changes' : 'Create group'}
         onClose={() => { setIsFormOpen(false); setErrorMessage('') }} onSubmit={saveGroup}>
         {({ register, formState: { errors } }) => (
@@ -228,6 +242,17 @@ function CompanyOperationalGroups({ companyId, employeeName, onNavigate, onLogge
             <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
               <input type="checkbox" {...register('is_active')} /> Active
             </label>
+            {incentiveVisible && (
+              <label className="col-span-full flex items-start gap-2 text-xs font-semibold text-slate-700">
+                <input type="checkbox" className="mt-0.5" {...register('early_out_incentive_enabled')} />
+                <span>
+                  Entitled to Early Time Out Incentive
+                  <span className="mt-0.5 block font-normal text-slate-500">
+                    Employees currently assigned to this group can see and file the incentive on web and mobile.
+                  </span>
+                </span>
+              </label>
+            )}
           </div>
         )}
       </FormModal>

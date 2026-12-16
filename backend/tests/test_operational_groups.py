@@ -69,6 +69,32 @@ def group_record(company_id=None, code="NEW_GROUP", active=True):
 
 
 class OperationalGroupUseCaseTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.company_incentive = patch(
+            "app.filemaintenance.operational_groups.application.use_case.is_company_incentive_enabled",
+            new_callable=AsyncMock, return_value=True,
+        )
+        self.incentive_enabled = self.company_incentive.start()
+        self.addCleanup(self.company_incentive.stop)
+
+    async def test_incentive_entitlement_is_hidden_and_unchangeable_when_company_feature_is_off(self):
+        self.incentive_enabled.return_value = False
+        group = replace(group_record(), early_out_incentive_enabled=True)
+        session = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [group])))
+        listed = await ListOperationalGroupsUseCase(FakeUnitOfWork(session=session)).execute(group.company_id)
+        self.assertIsNone(listed[0].early_out_incentive_enabled)
+
+        repo = SimpleNamespace(update=AsyncMock(side_effect=lambda value: value))
+        session = SimpleNamespace(scalar=AsyncMock(return_value=group))
+        with patch("app.filemaintenance.operational_groups.application.use_case.GenericMapper.to_entity", return_value=group):
+            _, after = await UpdateOperationalGroupUseCase(FakeUnitOfWork(repo, session)).execute(
+                group.company_id, group.operational_group,
+                {"display_name": "Updated", "sort_order": 1, "is_active": True, "early_out_incentive_enabled": False},
+            )
+        self.assertTrue(repo.update.call_args.args[0].early_out_incentive_enabled, "hidden field must not be changed")
+        self.assertIsNone(after.early_out_incentive_enabled)
+        self.assertEqual(after.display_name, "Updated")
+
     async def test_list_filters_company_and_active_status_and_orders_without_truncation(self):
         group = group_record()
         session = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [group])))

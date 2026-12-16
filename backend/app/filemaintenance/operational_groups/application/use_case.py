@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.attendance.application.clock import utc_now
+from app.attendance.infrastructure.incentive_eligibility import is_company_incentive_enabled
 from app.core.generics.mapper import GenericMapper
 from app.core.generics.uc_base import BaseUseCase
 from app.core.generics.uow import GenUnitOfWork
@@ -20,6 +21,20 @@ class OperationalGroupConflictError(ValueError):
 
 class OperationalGroupNotFoundError(ValueError):
     pass
+
+
+INCENTIVE_FIELD = "early_out_incentive_enabled"
+
+
+async def _incentive_visible(uow: GenUnitOfWork, company_id: UUID) -> bool:
+    if uow.session is None:
+        raise RuntimeError("UnitOfWork session is not active.")
+    return await is_company_incentive_enabled(uow.session, company_id)
+
+
+def _hide_incentive(group: OperationalGroupEntity, visible: bool) -> OperationalGroupEntity:
+    # None is dropped from responses, so companies without the feature never see the field.
+    return group if visible else replace(group, early_out_incentive_enabled=None)
 
 
 class ListOperationalGroupsUseCase(BaseUseCase[list[OperationalGroupEntity]]):
@@ -42,16 +57,18 @@ class ListOperationalGroupsUseCase(BaseUseCase[list[OperationalGroupEntity]]):
                     OperationalGroupModel.sort_order, OperationalGroupModel.operational_group
                 )
             )).all()
+            visible = await _incentive_visible(uow, company_id)
             return [
-                OperationalGroupEntity(
+                _hide_incentive(OperationalGroupEntity(
                     company_id=group.company_id,
                     operational_group=group.operational_group,
                     display_name=group.display_name,
                     sort_order=group.sort_order,
                     is_active=group.is_active,
+                    early_out_incentive_enabled=group.early_out_incentive_enabled,
                     deleted_at=group.deleted_at,
                     deleted_by=group.deleted_by,
-                )
+                ), visible)
                 for group in groups
             ]
 
@@ -77,7 +94,10 @@ class CreateOperationalGroupUseCase(BaseUseCase[OperationalGroupEntity]):
                 )
                 if existing is not None:
                     raise OperationalGroupConflictError("Operational group code already exists for this company.")
-                return await repo.add(OperationalGroupEntity(**payload))
+                visible = await _incentive_visible(uow, company_id)
+                if not visible:
+                    payload = {key: value for key, value in payload.items() if key != INCENTIVE_FIELD}
+                return _hide_incentive(await repo.add(OperationalGroupEntity(**payload)), visible)
         except IntegrityError as error:
             raise OperationalGroupConflictError(
                 "The operational group conflicts with an existing group or company."
@@ -96,8 +116,11 @@ class UpdateOperationalGroupUseCase(BaseUseCase[tuple[OperationalGroupEntity, Op
             existing = await _lock_group(uow, company_id, code)
             if existing.deleted_at is not None:
                 raise OperationalGroupConflictError("Restore the deleted operational group before editing it.")
+            visible = await _incentive_visible(uow, company_id)
+            if not visible:
+                payload = {key: value for key, value in payload.items() if key != INCENTIVE_FIELD}
             updated = await repo.update(replace(existing, **payload))
-            return existing, updated
+            return _hide_incentive(existing, visible), _hide_incentive(updated, visible)
 
 
 async def _lock_group(uow: GenUnitOfWork, company_id: UUID, code: str) -> OperationalGroupEntity:
@@ -130,7 +153,8 @@ class DeleteOperationalGroupUseCase(BaseUseCase[tuple[OperationalGroupEntity, Op
                 raise OperationalGroupConflictError("Operational group is already deleted.")
             deleted = replace(existing, is_active=False, deleted_at=utc_now(), deleted_by=user_id)
             saved = await uow.get_repo(OperationalGroupEntity, OperationalGroupModel).update(deleted)
-            return existing, saved
+            visible = await _incentive_visible(uow, company_id)
+            return _hide_incentive(existing, visible), _hide_incentive(saved, visible)
 
 
 class RestoreOperationalGroupUseCase(BaseUseCase[tuple[OperationalGroupEntity, OperationalGroupEntity]]):
@@ -144,7 +168,8 @@ class RestoreOperationalGroupUseCase(BaseUseCase[tuple[OperationalGroupEntity, O
                 raise OperationalGroupConflictError("Operational group is not deleted.")
             restored = replace(existing, is_active=False, deleted_at=None, deleted_by=None)
             saved = await uow.get_repo(OperationalGroupEntity, OperationalGroupModel).update(restored)
-            return existing, saved
+            visible = await _incentive_visible(uow, company_id)
+            return _hide_incentive(existing, visible), _hide_incentive(saved, visible)
 
 
 async def ensure_operational_group_allowed(

@@ -40,10 +40,43 @@ class IncentiveCurrentCutoffTests(unittest.IsolatedAsyncioTestCase):
         self.employee_lookup = patch.object(
             incentives, "_employee_for_user", new_callable=AsyncMock, return_value=self.employee,
         )
+        self.entitlement = patch.object(
+            incentives, "is_incentive_entitled", new_callable=AsyncMock, return_value=True,
+        )
         self.clock.start()
         self.employee_lookup.start()
+        self.entitled = self.entitlement.start()
         self.addCleanup(self.clock.stop)
         self.addCleanup(self.employee_lookup.stop)
+        self.addCleanup(self.entitlement.stop)
+
+    async def test_options_only_list_days_in_an_entitled_operational_group(self):
+        self.session.scalar.return_value = self.cutoff
+        self.session.scalars.return_value = SimpleNamespace(all=lambda: [])
+        await incentives.get_incentive_options(claims=self.claims, uow=self.uow)
+        sql = str(self.session.scalars.call_args.args[0])
+        self.assertIn("operational_groups.early_out_incentive_enabled IS true", sql)
+
+        self.entitled.return_value = False
+        with self.assertRaises(HTTPException) as raised:
+            await incentives.get_incentive_options(claims=self.claims, uow=self.uow)
+        self.assertEqual(raised.exception.status_code, 403)
+        self.assertIn("operational group", raised.exception.detail)
+
+    async def test_filing_is_rejected_when_work_date_group_is_not_entitled(self):
+        record = SimpleNamespace(id=uuid4(), work_date=self.cutoff.period_start)
+        self.session.scalar.side_effect = [record]
+        self.entitled.return_value = False
+        payload = incentives.IncentiveCreateSchema(
+            attendance_record_id=record.id, job_order_reference="JO-1", accomplishment_remarks="Completed",
+        )
+        with self.assertRaises(HTTPException) as raised:
+            await incentives.create_incentive_application(
+                payload, claims=self.claims, uow=self.uow, es_client=None,
+            )
+        self.assertEqual(raised.exception.status_code, 403)
+        self.entitled.assert_awaited_once_with(self.session, self.employee.id, record.work_date)
+        self.session.add.assert_not_called()
 
     async def test_options_filter_to_current_cutoff_before_limit_using_manila_date(self):
         self.session.scalar.return_value = self.cutoff

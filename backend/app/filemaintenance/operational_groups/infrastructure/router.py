@@ -31,7 +31,8 @@ class OperationalGroupUpdateSchema(BaseModel):
     display_name: str = Field(min_length=1, max_length=50)
     sort_order: int = Field(ge=0)
     is_active: bool
-
+    # Omitted by older clients; None keeps the saved entitlement instead of revoking it.
+    early_out_incentive_enabled: bool | None = None
 
 class OperationalGroupCreateSchema(OperationalGroupUpdateSchema):
     company_id: UUID
@@ -65,7 +66,9 @@ def get_restore_use_case(uow: GenUnitOfWork = Depends(get_unit_of_work)) -> Rest
     return RestoreOperationalGroupUseCase(uow)
 
 
-@router.get("/list", response_model=ResponseEnvelope[list[OperationalGroupEntity]])
+@router.get(
+    "/list", response_model=ResponseEnvelope[list[OperationalGroupEntity]], response_model_exclude_none=True,
+)
 async def list_operational_groups(
     company_id: UUID = Query(...),
     include_inactive: bool = Query(False),
@@ -80,7 +83,7 @@ async def list_operational_groups(
 
 @router.post(
     "/create",
-    response_model=ResponseEnvelope[OperationalGroupEntity],
+    response_model=ResponseEnvelope[OperationalGroupEntity], response_model_exclude_none=True,
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_permission("company.setup"))],
 )
@@ -92,7 +95,7 @@ async def create_operational_group(
 ):
     user_id = _get_user_id(claims)
     try:
-        result = await use_case.execute(payload.model_dump(mode="python"))
+        result = await use_case.execute(payload.model_dump(mode="python", exclude_none=True))
     except OperationalGroupConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     await log_entity_action(
@@ -104,7 +107,7 @@ async def create_operational_group(
 
 @router.put(
     "/{code}",
-    response_model=ResponseEnvelope[OperationalGroupEntity],
+    response_model=ResponseEnvelope[OperationalGroupEntity], response_model_exclude_none=True,
     dependencies=[Depends(require_permission("company.setup"))],
 )
 async def update_operational_group(
@@ -117,7 +120,9 @@ async def update_operational_group(
 ):
     user_id = _get_user_id(claims)
     try:
-        before, result = await use_case.execute(company_id, code.strip().upper(), payload.model_dump(mode="python"))
+        before, result = await use_case.execute(
+            company_id, code.strip().upper(), payload.model_dump(mode="python", exclude_none=True),
+        )
     except OperationalGroupNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except OperationalGroupConflictError as error:
@@ -131,7 +136,7 @@ async def update_operational_group(
 
 @router.delete(
     "/{code}",
-    response_model=ResponseEnvelope[OperationalGroupEntity],
+    response_model=ResponseEnvelope[OperationalGroupEntity], response_model_exclude_none=True,
     dependencies=[Depends(require_permission("company.setup"))],
 )
 async def delete_operational_group(
@@ -157,7 +162,7 @@ async def delete_operational_group(
 
 @router.post(
     "/{code}/restore",
-    response_model=ResponseEnvelope[OperationalGroupEntity],
+    response_model=ResponseEnvelope[OperationalGroupEntity], response_model_exclude_none=True,
     dependencies=[Depends(require_permission("company.setup"))],
 )
 async def restore_operational_group(

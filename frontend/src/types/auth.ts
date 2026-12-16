@@ -52,6 +52,7 @@ export interface CurrentAuthorization {
   role_codes: string[]
   permission_codes: string[]
   employee_code: string | null
+  feature_codes?: string[]
 }
 
 export interface ApiSuccessEnvelope<T> {

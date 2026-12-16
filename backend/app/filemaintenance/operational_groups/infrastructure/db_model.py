@@ -30,6 +30,9 @@ class OperationalGroupModel(Base):
     display_name: Mapped[str] = mapped_column(String(50), nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    early_out_incentive_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false"),
+    )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     deleted_by: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("identity.users.id", name="fk_operational_groups_deleted_by"), nullable=True,
