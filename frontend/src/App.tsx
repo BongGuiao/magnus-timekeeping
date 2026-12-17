@@ -34,6 +34,8 @@ import PayrollCutoffs from './pages/PayrollCutoffs'
 import AttendanceDetailReport from './pages/AttendanceDetailReport'
 import OrgUnitAttendanceSummaryReport from './pages/OrgUnitAttendanceSummaryReport'
 import AnnualTaxCertificatesReport from './pages/AnnualTaxCertificatesReport'
+import MonthlyContributionsReport from './pages/MonthlyContributionsReport'
+import HRAnalytics from './pages/HRAnalytics'
 import PayrollResultsReview from './pages/PayrollResultsReview'
 import PayrollManagementPage from './features/payroll/presentation/PayrollManagementPage'
 import StatutorySchedulesPage from './features/payroll/presentation/StatutorySchedulesPage'
@@ -77,6 +79,8 @@ const navViews: NavView[] = [
   'dashboard', 'enrollment', 'attendance', 'attendance-detail-report', 'attendance-org-unit-summary', 'annual-tax-certificates', 'attendance-recalculation', 'companies', 'org-units', 'org-unit-types', 'locations', 'location-types',
   'attendance-merge-management',
   'tardiness-review', 'notice-templates',
+  'monthly-contributions',
+  'hr-analytics',
   'operational-groups', 'geofences', 'employees', 'leave-management', 'calendar', 'announcements', 'employee-entitlements',
   'leave-application', 'payroll-groups', 'payroll-cutoffs', 'payroll-compensation', 'payroll-earning-rules',
   'payroll-management', 'payroll-gross', 'payroll-benefits', 'payroll-deductions', 'payroll-loans', 'payroll-compensation', 'payroll-earning-rules', 'company-benefit-types', 'company-deduction-types', 'payroll-statutory', 'payroll-thirteenth-month', 'payroll-off-cycle', 'payroll-system-parameters', 'payroll-review', 'schedule-templates', 'rest-day-patterns', 'leave-computation-matrix',
@@ -406,6 +410,19 @@ function App() {
           onLoggedOut={logout}
         />
       )
+    }
+
+    if (view === 'hr-analytics') {
+      return getSelectedDashboardRoleCode().trim().toUpperCase() === 'HR_ADMIN'
+        && getAvailableRoleCodes().some((roleCode) => roleCode.trim().toUpperCase() === 'HR_ADMIN')
+        ? <HRAnalytics employeeName={employeeName} onNavigate={navigateTo} onLoggedOut={logout} />
+        : <Dashboard employeeName={employeeName} onNavigate={navigateTo} onLoggedOut={logout} />
+    }
+
+    if (view === 'monthly-contributions') {
+      return getAvailableRoleCodes().some((roleCode) => roleCode.trim().toUpperCase() === 'HR_ADMIN')
+        ? <MonthlyContributionsReport employeeName={employeeName} onNavigate={navigateTo} onLoggedOut={logout} />
+        : <Dashboard employeeName={employeeName} onNavigate={navigateTo} onLoggedOut={logout} />
     }
 
     if (view === 'annual-tax-certificates') {

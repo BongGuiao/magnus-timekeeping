@@ -86,6 +86,84 @@ The migration adds `hr.regularization_notifications` for per-user daily reminder
 state; it does not change employee records. Coordinate deployments for manually
 maintained databases rather than applying the fresh-install baseline.
 
+### Monthly contributions and withholding tax
+
+**Reports > Monthly Contributions and WTax** is restricted to users with a
+current, company-wide `HR_ADMIN` role for their assigned company (or a global
+`HR_ADMIN` role). Other roles, including system administrators without
+`HR_ADMIN`, cannot access it. The server first resolves the signed-in user's
+latest currently active employee company assignment in Philippine time; there
+is no company selector or accepted company query parameter. No active
+assignment or no matching HR Admin role results in an explicit access error.
+
+Generate the report for a year and payment month. After generating, an optional
+payroll-group filter lists only that company's groups. View all programs or
+SSS, PhilHealth, Pag-IBIG and WTax separately, then print or export CSV.
+Employee (EE) and employer (ER) shares are separate; ER is not deducted from
+employee pay. Each agency view includes its corresponding employee identifier:
+SSS number, PhilHealth number, Pag-IBIG MID number or TIN for WTax. All programs
+shows all four. These come from current employee personal details, not a
+historical payroll snapshot; missing identifiers show **Not recorded** without
+changing contribution totals. Screen, print and CSV use the same columns.
+Import identifier columns as Text when opening CSVs in a spreadsheet to
+preserve leading zeros. Treat the screen and downloads as confidential payroll data.
+
+The report sums saved `contribution_lines` and `withholding_tax` from current
+`READY` payroll results whose cutoffs are locked, using each cutoff's
+`pay_date`. It includes withholding from `PAID` off-cycle runs by actual
+payment date, including off-cycle-only employees. Historical/inactive employees
+remain included when they have eligible results. It does not recalculate rates,
+use annual opening balances, include old calculations, or count draft/unlocked
+payroll. Missing, invalid, duplicate or unreconciled contribution breakdowns
+produce employee warnings and **Incomplete** contribution amounts/totals;
+missing saved withholding likewise stays incomplete rather than becoming zero.
+
+This is a payment-month payroll summary, not an agency filing form, an
+applicable-month remittance ledger, or proof of remittance. No schema migration
+is needed for this report on the current schema; deploy the updated backend and
+frontend. It does not change payroll calculations or add remittance tracking.
+
+### HR analytics
+
+**Reports > HR Analytics**, the last item in Reports, contains five read-only
+reports, plus a shortcut on the HR Admin dashboard. Its menu, workspace tab and
+page are visible only in selected **HR_ADMIN** mode with an assigned HR_ADMIN role.
+Switching mode clears the displayed report. Access uses the same server-enforced company-wide
+`HR_ADMIN` check as monthly contributions. The company always comes from the
+signed-in user's latest active employee assignment; client-supplied company or
+payroll-group parameters are rejected. System-admin preview does not grant access.
+
+Select the current or a previous month and generate a report:
+
+| Report | Reporting basis and limitations |
+| --- | --- |
+| Headcount | Distinct employees with effective ACTIVE assignments at the as-of date; six reconstructed month-end points, organization mix, hires and separations. Overlaps count once, with the latest assignment supplying labels. Reconstructed history uses retained active assignment records, not immutable snapshots; profile disablement alone is not treated as separation. |
+| Attendance Trends | Saved VALID records by work date through as-of, excluding merged sources. Multiple unmerged records on an employee-day are flagged and excluded from classifications; absence requires an explicit absence record. Missing saved lateness/undertime is incomplete, not zero. No scheduled-day absence rate is invented. |
+| Overtime | Applications by work date; REST_DAY_WORK is separate from pure OT. Saved costs use current READY results from locked cutoffs by payment month. OT earning lines include the NIGHT_OT differential, but overlapping night hours are not counted twice. Currencies remain separate; this is not evidence of payment. |
+| Payroll Readiness | Active cutoffs by payment month, using full cutoff periods. Includes assigned employees without saved calculations and employees already in saved results. Checks covering assignments/compensation, missing or HOLD time/payroll results, exceptions, stale calculations, attendance finalization and pending leave/OT/OB/corrections. This preflight does not replace payroll approval or recalculate schedules. |
+| Data Completeness | Effective assignments/rates at as-of, current saved profile fields and all four government identifiers. Flags missing fields, overlapping rates/assignments and normalized within-company duplicate IDs. Does not verify government numbers or compare other companies; identifier values are not included in this report's exports. |
+
+Attendance and application work dates without an unambiguous company assignment
+are excluded. Historical/current record limitations are displayed on each report.
+The as-of date is the earlier of today in Philippine time or month end.
+
+Each report includes KPIs, accessible charts, sortable/searchable paginated detail
+tables, summary/detail CSV exports and landscape print/save-PDF with confidentiality
+marking. CSV and print include **all** detail rows, not just the current search/page.
+Incomplete values stay explicit in exports. CSV rejects formula-like values; import
+employee-number columns as Text to preserve formatting.
+
+`GET /payroll/reports/analytics/{headcount|attendance|overtime|readiness|completeness}`
+accepts `year`, `month` and optional `refresh=true`. Reports use bounded bulk reads
+only when requested, with no polling, new scheduled jobs, or payroll recalculations.
+Redis snapshots are company/report/month/date-scoped for 60 seconds; every request
+revalidates access and company status before cache access. **Refresh saved data**
+bypasses the cache. Cache outages are logged and identified on live-generated
+reports; responses use `Cache-Control: no-store`.
+
+No schema changes or migrations are required on the current schema. Deploy the
+matching backend/frontend; existing data is not changed.
+
 ### Tardiness review preview
 
 **Timekeeping → Tardiness Review** and `GET /attendance/tardiness-review` provide

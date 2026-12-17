@@ -1353,6 +1353,13 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
       <TopNav employeeName={employeeName} activeView="dashboard" onNavigate={onNavigate} onSignOut={logout} />
 
       <main className="w-full px-4 pt-4 sm:px-6 lg:px-8">
+        {isHrAdminDashboard && (
+          <button type="button" onClick={() => onNavigate?.('hr-analytics')}
+            className="mb-4 flex w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-5 py-3 text-left hover:bg-indigo-100">
+            <span className="text-sm font-semibold text-indigo-900">HR Analytics</span>
+            <span className="text-xs text-indigo-700">Headcount, attendance, overtime, payroll readiness and data quality</span>
+          </button>
+        )}
         <UnresolvedAttendanceApprovals onNavigate={onNavigate} />
         {isTeamDashboard ? (
           <TeamOverview role={role} employeeName={employeeName} metrics={teamMetrics} reviews={teamReviews} />

@@ -46,6 +46,8 @@ from app.payroll.infrastructure.benefit_router import router as payroll_benefits
 from app.payroll.infrastructure.loan_router import router as payroll_loans_router
 from app.payroll.infrastructure.off_cycle_router import router as payroll_off_cycle_router
 from app.payroll.infrastructure.tax_certificate_report_router import router as payroll_tax_certificate_report_router
+from app.payroll.infrastructure.monthly_contribution_report_router import router as payroll_monthly_contribution_report_router
+from app.payroll.infrastructure.hr_analytics_router import router as hr_analytics_router
 from app.filemaintenance.roles.infrastructure.router import router as user_roles_router
 from app.filemaintenance.roles.infrastructure.role_catalog_router import router as roles_router
 from app.filemaintenance.schedule.infrastructure.router import router as schedule_templates_router
@@ -143,6 +145,8 @@ app.include_router(payroll_benefits_router)
 app.include_router(payroll_loans_router)
 app.include_router(payroll_off_cycle_router)
 app.include_router(payroll_tax_certificate_report_router)
+app.include_router(payroll_monthly_contribution_report_router)
+app.include_router(hr_analytics_router)
 app.include_router(user_roles_router)
 app.include_router(roles_router)
 app.include_router(schedule_templates_router)

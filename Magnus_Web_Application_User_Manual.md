@@ -284,6 +284,8 @@ To block a device, enter its revocation reason, select **Revoke device** and con
 
 HR administrators with the required permissions can use the account menu on Employees to import or export CSVs. Download the appropriate template, preview and fix errors before confirming. Profile imports skip existing employees; assignment and entitlement imports can replace matching records, while personal-information imports fill empty fields only. Review each import’s on-screen rules and protect exported personal information.
 
+To download one employee's leave entitlements, open the employee and select the **Entitlements** tab, then choose **Download CSV** at the right of the tab bar. The button appears only on that tab. The file uses the same columns and leave units (days, hours or minutes) as the entitlement import, so it can be edited and uploaded back through **Import leave entitlements**.
+
 ## 8. Schedule and rest-day setup
 
 ### 8.1 Build templates and patterns
@@ -463,12 +465,64 @@ The calculation includes eligible regular and paid-leave basic earnings; it excl
 
 ## 17. Reports, exports and security
 
+### HR Analytics
+
+Open **Reports > HR Analytics** (the last item), or use the shortcut on the HR Admin dashboard.
+Select **HR_ADMIN** dashboard mode first. The menu, open workspace tab and report
+are hidden in other modes, even if your account also has an HR_ADMIN role.
+Only a current company-wide HR_ADMIN for the signed-in user's assigned company,
+or a global HR_ADMIN, may access it. The company is fixed by the user's active
+employee assignment; there is no company selector or system-admin bypass.
+
+1. Choose one of the five report cards and the current or a previous month, then
+   choose **Generate report**. Reports do not run automatically or change records.
+2. Review the company, period, as-of date, reporting basis, KPI cards and charts.
+   Expand a chart's exact values when needed. **Refresh saved data** bypasses the
+   short 60-second cache; the generated timestamp shows the snapshot's age.
+3. Search, sort and page through the detail tables. Export the KPI summary or each
+   detail section separately as CSV, or choose **Print / Save PDF**. Exports and
+   print include all rows, not only the current screen search/page. Treat them as
+   confidential. Import employee numbers as Text in spreadsheet software.
+4. Read the report notes. **Incomplete** means missing or inconsistent source
+   data, not zero. Correct the source records through the normal authorized
+   workflow, then refresh; this page does not edit employee data or calculate pay.
+
+- **Headcount** counts distinct employees with dated ACTIVE assignments and shows
+  organization mix, hires, separations and reconstructed month ends. Overlapping
+  assignments count once. Historical records are not immutable snapshots; edits
+  or disabled assignments can change prior months. Disabled profiles are flagged,
+  not assumed separated.
+- **Attendance Trends** uses saved work-date records through the as-of date.
+  Absence requires an explicit absence record. Duplicate unmerged employee-days
+  are flagged, not summed; missing records are not inferred absences.
+- **Overtime** separates application hours from saved locked payroll cost.
+  Rest-day work can contain a regular rest-day shift and is not pure OT. Costs
+  use cutoff payment month, not application work month or actual payment status.
+  Currencies are separate; night OT subset hours are not added twice.
+- **Payroll Readiness** checks full periods of cutoffs paid in the selected month,
+  including employees without saved calculations, missing/held/stale results,
+  compensation coverage, time exceptions, attendance finalization and pending
+  requests. This is a preflight check, not payroll approval or schedule recalculation.
+- **Data Completeness** checks dated assignments/compensation and current saved
+  profile fields for missing identifiers, payroll setup and within-company
+  duplicate government IDs. It does not validate IDs with government agencies or
+  export their values. Current profiles are not historical snapshots.
+
+Attendance and OT application dates with ambiguous concurrent company assignments
+are excluded. As-of is the earlier of Philippine today and the selected month end.
+
+### Other reports and security
+
 - Reports > Attendance Detail: inspect detailed records within your authorized scope and, with permission, finalize a cutoff after review.
 
 - Reports > Attendance Summary by Org Unit: review organization totals where authorized. Reports > Payroll Calculation Review: review cutoff results within the permitted scope.
 
 - Reports > Annual Tax Certificates (2316) is available in HR_ADMIN and EMPLOYEE modes. HR_ADMIN can review employees for an employer; EMPLOYEE mode is restricted to the signed-in employee and employers they worked for during the selected tax year. Draft summaries can be printed or saved as PDF only when there are no missing-data warnings. They are not reproductions of the official BIR form or filing advice; verify them against current BIR requirements before use.
 - For employees hired during the selected tax year, HR_ADMIN must record the prior employer's name, TIN, address, taxable and non-taxable compensation, and tax withheld, or confirm there was no prior employer, in the report's detail panel. Until then, the draft cannot be printed. The prior-employer section appears on the draft for both modes. Tax-year opening balances (Payroll > Benefits, opening balance form) now also require prior gross compensation and prior employee contributions; balances saved before this change must be re-saved with these amounts before the 2316 draft can be printed. HR_ADMIN can also bulk-import opening balances from a CSV (employee_no, tax_year, taxable_income, tax_withheld, exempt_limited_benefits, gross_compensation, employee_contributions); each row replaces the current balance for that employee and year, and the whole file is rejected if any row is invalid or any employee number is unknown.
+
+- Reports > Monthly Contributions and WTax is HR_ADMIN-only and always uses the signed-in user's latest active employee company assignment. The company cannot be selected; a current company-wide HR_ADMIN role for that company or a global HR_ADMIN role is required. Generate for the payment year/month, optionally filter the company's payroll groups, and choose All programs, SSS, PhilHealth, Pag-IBIG or WTax before printing or exporting CSV. EE and ER are employee and employer shares; ER is not deducted from employee pay. The summary uses saved current READY results from locked payroll cutoffs by pay date, plus withholding tax from PAID off-cycle runs by actual payment date. Missing or inconsistent saved data is marked Incomplete with warnings, not zero. This confidential payment-month summary is not an agency filing form or proof of actual remittance.
+
+- Each monthly agency report includes its matching identifier from current employee personal details: SSS number, PhilHealth number, Pag-IBIG MID number or TIN (WTax). All programs shows all four on screen, in print and in CSV. Missing numbers show **Not recorded** and do not change the contribution amounts. These identifiers are current profile values, not historical snapshots; update them in the employee's personal details when necessary. Import these CSV columns as Text in spreadsheet software to preserve leading zeros.
 
 - Payroll Cutoffs > Results > Download CSV exports confidential employee time totals only, not monetary payroll. Employee CSV and other settings downloads are also permission-controlled and may contain sensitive information.
 

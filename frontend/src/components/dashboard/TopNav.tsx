@@ -56,6 +56,8 @@ export type NavView =
   | 'attendance-detail-report'
   | 'attendance-org-unit-summary'
   | 'annual-tax-certificates'
+  | 'monthly-contributions'
+  | 'hr-analytics'
   | 'attendance-recalculation'
   | 'my-schedule'
   | 'schedule-uploads'
@@ -177,6 +179,8 @@ const viewIcons: Partial<Record<NavView, LucideIcon>> = {
   'attendance-detail-report': ChartColumn,
   'attendance-org-unit-summary': ChartColumn,
   'annual-tax-certificates': Calculator,
+  'monthly-contributions': Landmark,
+  'hr-analytics': ChartColumn,
   'attendance-recalculation': RefreshCw,
   'my-schedule': CalendarDays,
   'schedule-uploads': Upload,
@@ -292,6 +296,16 @@ const navLinks: NavLink[] = [
         label: 'Annual Tax Certificates (2316)',
         view: 'annual-tax-certificates',
         requiredRoleCodes: ['HR_ADMIN', 'EMPLOYEE'],
+      },
+      {
+        label: 'Monthly Contributions and WTax',
+        view: 'monthly-contributions',
+        requiredRoleCode: 'HR_ADMIN',
+      },
+      {
+        label: 'HR Analytics',
+        view: 'hr-analytics',
+        requiredRoleCode: 'HR_ADMIN',
       },
     ],
   },
@@ -534,6 +548,8 @@ export default function TopNav({ activeView, onNavigate, onSignOut, employeeCsvA
   const showDashboardRoleSelect = canPreviewRoles || hasMultipleAssignedDashboardRoles
   const isAdmin = normalizeDashboardRole(localStorage.getItem('role')) === 'administrator'
   const canResetPasswords = isSystemAdmin()
+  const canViewHrAnalytics = roleCode.trim().toUpperCase() === 'HR_ADMIN'
+    && roleCodes.some((code) => code.trim().toUpperCase() === 'HR_ADMIN')
   const { companyId, selectCompany } = useCompanySetupSelection()
   const canDownloadSettingsCsv = isSettingsCsvView(activeView)
     && roleCode === 'HR_ADMIN'
@@ -541,6 +557,7 @@ export default function TopNav({ activeView, onNavigate, onSignOut, employeeCsvA
     && hasPermission(SETTINGS_CSV_PERMISSIONS[activeView])
   const isCompanyContextView = companyContextViews.includes(activeView) && activeView !== 'leave-computation-matrix'
   const filterByPermission = (link: NavLink): NavLink | null => {
+    if (link.view === 'hr-analytics' && !canViewHrAnalytics) return null
     if (link.adminOnly && !isAdmin) return null
     if (
       link.requiredRoleCode
@@ -1250,7 +1267,7 @@ export default function TopNav({ activeView, onNavigate, onSignOut, employeeCsvA
         role="tablist"
         className="flex min-h-10 items-end gap-1 overflow-x-auto border-b border-slate-300 bg-slate-100 px-[2.5%] pt-1"
       >
-        {workspaceTabs.views.map((view) => {
+        {workspaceTabs.views.filter((view) => view !== 'hr-analytics' || canViewHrAnalytics).map((view) => {
           const isActive = view === workspaceTabs.activeView
           return (
             <div

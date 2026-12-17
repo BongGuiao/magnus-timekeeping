@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Pencil, Plus, Trash2, X } from 'lucide-react'
 import SearchableSelect from '../../components/common/SearchableSelect'
 import {
@@ -26,6 +26,7 @@ import type { EmploymentAssignment } from '../../types/employeeRelated'
 interface Props {
   employee: Employee | null
   isActive: boolean
+  headerAction?: ReactNode
 }
 
 export const EMPLOYEE_ENTITLEMENTS_UPLOADED_EVENT = 'employee-entitlements-uploaded'
@@ -58,7 +59,7 @@ function amountStep(unit: LeaveUnitType) {
   return unit === 'MINUTES' ? 1 : 0.001
 }
 
-export default function EmployeeEntitlementsPanel({ employee, isActive }: Props) {
+export default function EmployeeEntitlementsPanel({ employee, isActive, headerAction }: Props) {
   const employeeId = employee?.id ?? ''
   const [leaveTypes, setLeaveTypes] = useState<LeaveType[]>([])
   const [entitlements, setEntitlements] = useState<EmployeeEntitlement[]>([])
@@ -259,9 +260,12 @@ export default function EmployeeEntitlementsPanel({ employee, isActive }: Props)
 
   return (
     <div className="space-y-4">
-      <div>
-        <h3 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Employee entitlements</h3>
-        <p className="mt-1 text-xs text-slate-500">Leave balances for {employee.employee_no} based on the unit configured for each leave type.</p>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Employee entitlements</h3>
+          <p className="mt-1 text-xs text-slate-500">Leave balances for {employee.employee_no} based on the unit configured for each leave type.</p>
+        </div>
+        {headerAction}
       </div>
       {errorMessage && <p role="alert" className="rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{errorMessage}</p>}
       {successMessage && <p role="status" className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{successMessage}</p>}

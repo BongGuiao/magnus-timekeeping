@@ -25,6 +25,8 @@ import {
 } from '../lib/employeeRelatedApi'
 import type { EmploymentAssignmentWritePayload } from '../types/employeeRelated'
 import { fetchOperationalGroups } from '../lib/operationalGroupApi'
+import { buildEmployeeEntitlementsCsv } from '../lib/entitlementCsv'
+import { fetchEmployeeEntitlements, fetchLeaveTypes } from '../lib/leaveApi'
 import { fetchLocations } from '../lib/locationApi'
 import type { Location } from '../types/location'
 import { fetchPayrollGroups } from '../lib/payrollGroupApi'
@@ -199,6 +201,7 @@ export default function Employees({ employeeName, onNavigate, onLoggedOut }: Pro
   const [errorMessage, setErrorMessage] = useState('')
   const [successMessage, setSuccessMessage] = useState('')
   const [isExportingCsv, setIsExportingCsv] = useState(false)
+  const [isDownloadingEntitlements, setIsDownloadingEntitlements] = useState(false)
   const [isCsvImportOpen, setIsCsvImportOpen] = useState(false)
   const [isPersonalDetailsImportOpen, setIsPersonalDetailsImportOpen] = useState(false)
   const [isEntitlementImportOpen, setIsEntitlementImportOpen] = useState(false)
@@ -422,6 +425,33 @@ export default function Employees({ employeeName, onNavigate, onLoggedOut }: Pro
     link.download = 'employee-import-template.csv'
     link.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  async function downloadEntitlementsCsv(employee: Employee) {
+    setErrorMessage('')
+    setIsDownloadingEntitlements(true)
+    try {
+      const [entitlements, leaveTypes] = await Promise.all([
+        fetchEmployeeEntitlements(employee.id),
+        fetchLeaveTypes(),
+      ])
+      const csv = buildEmployeeEntitlementsCsv(employee.employee_no, entitlements, leaveTypes)
+      const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }))
+      try {
+        const link = document.createElement('a')
+        link.href = url
+        link.download = `entitlements_${employee.employee_no.replace(/[^A-Za-z0-9_-]/g, '_')}.csv`
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+      } finally {
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      }
+    } catch (error: unknown) {
+      setErrorMessage(error instanceof Error ? error.message : 'Could not download employee entitlements.')
+    } finally {
+      setIsDownloadingEntitlements(false)
+    }
   }
 
   async function downloadEmployeeExport() {
@@ -1266,6 +1296,17 @@ export default function Employees({ employeeName, onNavigate, onLoggedOut }: Pro
                         key={editingEmployee?.id ?? 'new'}
                         employee={editingEmployee}
                         isActive={isWorkspaceActive && isFormOpen && activeTab === 'entitlements'}
+                        headerAction={editingEmployee && (
+                          <button
+                            type="button"
+                            onClick={() => { void downloadEntitlementsCsv(editingEmployee) }}
+                            disabled={isDownloadingEntitlements}
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                            {isDownloadingEntitlements ? 'Downloading…' : 'Download CSV'}
+                          </button>
+                        )}
                       />
                       : tab.id === 'schedule'
                         ? (
