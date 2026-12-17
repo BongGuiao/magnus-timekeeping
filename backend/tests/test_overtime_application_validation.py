@@ -46,6 +46,7 @@ from app.attendance.infrastructure.overtime_repository import (
 from app.attendance.infrastructure.overtime_router import (
     decide_overtime_application,
     get_pending_overtime_applications,
+    get_overtime_attendance_options,
     list_approved_overtime_for_return,
     submit_overtime_application,
     update_overtime_application,
@@ -1047,6 +1048,126 @@ class OvertimeAttendanceOptionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(options.attendance), 7)
         self.assertEqual(options.cutoff.cutoff_code, "OCT-1")
         self.assertEqual(repository.period, (cutoff.period_start, cutoff.period_end))
+
+    async def test_options_exclude_applied_types_without_changing_attendance_totals(self):
+        for status in ("PENDING", "APPROVED"):
+            for overtime_type, remaining in (
+                ("REGULAR_OVERTIME", (0, 60)),
+                ("NIGHT_DIFFERENTIAL_OVERTIME", (120, 0)),
+            ):
+                with self.subTest(status=status, overtime_type=overtime_type):
+                    attendance = make_attendance(night_differential_overtime_minutes=60)
+                    repository = FakeOvertimeRepository(
+                        attendance,
+                        cutoff=OvertimeCutoff("OCT-1", date(2026, 10, 1), date(2026, 10, 15)),
+                    )
+                    repository.list_completed_attendance_in_period = AsyncMock(return_value=[attendance])
+                    repository.applications = [SimpleNamespace(
+                        id=uuid4(), overtime_type=overtime_type, status=status, payroll_posted=False,
+                    )]
+                    options = await self.use_case(repository).execute(
+                        GetOvertimeAttendanceOptionsInput(user_id=attendance.user_id),
+                    )
+                    self.assertEqual(
+                        (options.attendance[0].regular_overtime_minutes,
+                         options.attendance[0].night_differential_overtime_minutes),
+                        remaining,
+                    )
+                    self.assertEqual(attendance.regular_overtime_minutes, 120)
+                    self.assertEqual(attendance.night_differential_overtime_minutes, 60)
+                    self.assertIsNone(repository.saved_attendance)
+
+    async def test_options_remove_fully_applied_dates_but_preserve_pending_edit_options(self):
+        attendance = make_attendance()
+        repository = FakeOvertimeRepository(
+            attendance, cutoff=OvertimeCutoff("OCT-1", date(2026, 10, 1), date(2026, 10, 15)),
+        )
+        repository.list_completed_attendance_in_period = AsyncMock(return_value=[attendance])
+        application_id = uuid4()
+        repository.applications = [SimpleNamespace(
+            id=application_id, overtime_type="REGULAR_OVERTIME", status="PENDING", payroll_posted=False,
+        )]
+        options = await self.use_case(repository).execute(
+            GetOvertimeAttendanceOptionsInput(user_id=attendance.user_id),
+        )
+        self.assertEqual(options.attendance, [])
+        self.assertEqual(options.editing_attendance[application_id].regular_overtime_minutes, 120)
+        repository.applications[0].status = "APPROVED"
+        options = await self.use_case(repository).execute(
+            GetOvertimeAttendanceOptionsInput(user_id=attendance.user_id),
+        )
+        self.assertEqual(options.attendance, [])
+        self.assertEqual(options.editing_attendance, {})
+
+    async def test_response_separates_new_filing_and_editing_options_when_both_types_are_applied(self):
+        attendance = make_attendance(night_differential_overtime_minutes=60)
+        repository = FakeOvertimeRepository(
+            attendance, cutoff=OvertimeCutoff("OCT-1", date(2026, 10, 1), date(2026, 10, 15)),
+        )
+        repository.list_completed_attendance_in_period = AsyncMock(return_value=[attendance])
+        pending_id = uuid4()
+        repository.applications = [
+            SimpleNamespace(
+                id=pending_id, overtime_type="REGULAR_OVERTIME", status="PENDING", payroll_posted=False,
+            ),
+            SimpleNamespace(
+                id=uuid4(), overtime_type="NIGHT_DIFFERENTIAL_OVERTIME", status="APPROVED",
+                payroll_posted=False,
+            ),
+        ]
+        response = await get_overtime_attendance_options(
+            claims={"sub": str(attendance.user_id)}, use_case=self.use_case(repository),
+        )
+        payload = response.model_dump(mode="json")["data"]
+        self.assertEqual(payload["records"], [])
+        self.assertEqual(set(payload["editing_records"]), {str(pending_id)})
+        editable = payload["editing_records"][str(pending_id)]
+        self.assertEqual(editable["attendance_id"], str(attendance.id))
+        self.assertEqual(editable["regular_overtime_minutes"], 120)
+        self.assertEqual(editable["night_differential_overtime_minutes"], 0)
+
+    async def test_applied_overtime_does_not_hide_another_attendance_date(self):
+        applied = make_attendance()
+        available = make_attendance(work_date=date(2026, 10, 13))
+        repository = FakeOvertimeRepository(
+            applied, cutoff=OvertimeCutoff("OCT-1", date(2026, 10, 1), date(2026, 10, 15)),
+        )
+        repository.list_completed_attendance_in_period = AsyncMock(return_value=[applied, available])
+        repository.list_applications_for_attendance = AsyncMock(side_effect=lambda attendance_id: [
+            SimpleNamespace(
+                id=uuid4(), overtime_type="REGULAR_OVERTIME", status="APPROVED", payroll_posted=False,
+            ),
+        ] if attendance_id == applied.id else [])
+        options = await self.use_case(repository).execute(
+            GetOvertimeAttendanceOptionsInput(user_id=applied.user_id),
+        )
+        self.assertEqual([record.id for record in options.attendance], [available.id])
+
+    async def test_options_allow_rejected_cancelled_and_unrelated_types_but_not_posted_edits(self):
+        attendance = make_attendance()
+        repository = FakeOvertimeRepository(
+            attendance, cutoff=OvertimeCutoff("OCT-1", date(2026, 10, 1), date(2026, 10, 15)),
+        )
+        repository.list_completed_attendance_in_period = AsyncMock(return_value=[attendance])
+        for status, overtime_type, posted in (
+            ("REJECTED", "REGULAR_OVERTIME", False),
+            ("CANCELLED", "REGULAR_OVERTIME", False),
+            ("APPROVED", "REST_DAY_WORK", False),
+            ("REJECTED", "REGULAR_OVERTIME", True),
+        ):
+            with self.subTest(status=status, overtime_type=overtime_type, posted=posted):
+                application_id = uuid4()
+                repository.applications = [SimpleNamespace(
+                    id=application_id, overtime_type=overtime_type, status=status, payroll_posted=posted,
+                )]
+                options = await self.use_case(repository).execute(
+                    GetOvertimeAttendanceOptionsInput(user_id=attendance.user_id),
+                )
+                self.assertEqual(options.attendance[0].regular_overtime_minutes, 120)
+                self.assertEqual(
+                    application_id in options.editing_attendance,
+                    status == "REJECTED" and not posted,
+                )
 
     async def test_options_recalculate_legacy_after_midnight_overtime_split(self):
         ph_timezone = timezone(timedelta(hours=8))

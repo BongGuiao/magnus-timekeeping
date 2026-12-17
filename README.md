@@ -963,6 +963,22 @@ The database integration case additionally requires `KIOSK_TEST_DATABASE_URL`
 pointing to a migrated, **disposable** database named `kiosk_test_*`. It writes
 synthetic fixtures; never point it at the application database.
 
+## Overtime application availability
+
+`GET /attendance/overtime-attendance-options` is the shared source of filing
+availability for web and mobile. Its `records` contain only attendance dates
+with an available regular or night OT type. Minute fields are zero for types
+with an active pending or approved application; recorded attendance and payroll
+calculations are not changed.
+
+`editing_records`, keyed by application ID, supplies web edit options for
+unposted pending/rejected applications within the current cutoff. Each edit
+excludes that application itself from the duplicate check, but still blocks
+other pending/approved types. Clients render these server-provided options and
+reload availability after filing. Submission/update validation remains enforced
+in the backend. Deploy the backend before the updated web client; existing
+mobile builds also receive the filtered `records` without an app update.
+
 ## Organization-based employee approvals
 
 New leave, overtime, official-business, attendance-correction, emergency

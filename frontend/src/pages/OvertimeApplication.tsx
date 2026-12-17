@@ -51,6 +51,7 @@ function formatTime(value: string): string {
 export default function OvertimeApplication({ employeeName, previewOnly = false, onNavigate, onLoggedOut }: Props) {
   const { logout } = useLogout({ onLoggedOut })
   const [entries, setEntries] = useState<AttendanceLogEntry[]>([])
+  const [editingEntries, setEditingEntries] = useState<Record<string, AttendanceLogEntry>>({})
   const [cutoff, setCutoff] = useState<OvertimePayrollCutoff | null>(null)
   const [applications, setApplications] = useState<Application[]>([])
   const [attendanceId, setAttendanceId] = useState('')
@@ -72,6 +73,7 @@ export default function OvertimeApplication({ employeeName, previewOnly = false,
       .then(([snapshot, records]) => {
         if (!current) return
         setEntries(snapshot.entries)
+        setEditingEntries(snapshot.editingEntries)
         setCutoff(snapshot.cutoff)
         setApplications(records.filter((record) => record.overtime_type !== 'REST_DAY_WORK'))
         setLoaded(true)
@@ -81,26 +83,14 @@ export default function OvertimeApplication({ employeeName, previewOnly = false,
     return () => { current = false }
   }, [previewOnly])
 
-  function availableTypes(entry: AttendanceLogEntry, excludeApplicationId?: string): OvertimeApplicationType[] {
-    return types.filter((item) => potential(entry, item) > 0 && !applications.some((application) =>
-      application.attendance_record_id === entry.attendanceId && application.overtime_type === item
-      && application.id !== excludeApplicationId
-      && ['PENDING', 'APPROVED'].includes(application.status),
-    ))
+  function availableTypes(entry: AttendanceLogEntry): OvertimeApplicationType[] {
+    return types.filter((item) => potential(entry, item) > 0)
   }
-  const eligible = entries.filter((entry) =>
-    entry.attendanceId && entry.timeOut && entry.status !== 'no-logout' && entry.status !== 'no-login'
-    && (
-      availableTypes(entry).length > 0
-      || applications.some((application) =>
-        application.attendance_record_id === entry.attendanceId
-        && ['PENDING', 'REJECTED'].includes(application.status)
-        && !application.payroll_posted,
-      )
-    ),
-  )
-  const selected = eligible.find((entry) => entry.attendanceId === attendanceId)
-  const available = selected ? availableTypes(selected, editingApplicationId ?? undefined) : []
+  const editingEntry = editingApplicationId ? editingEntries[editingApplicationId] : undefined
+  const eligible = editingEntry && !entries.some((entry) => entry.attendanceId === editingEntry.attendanceId)
+    ? [editingEntry, ...entries] : entries
+  const selected = editingEntry ?? eligible.find((entry) => entry.attendanceId === attendanceId)
+  const available = selected ? availableTypes(selected) : []
   const maximum = selected ? potential(selected, type) : 0
   const duration = overtimePeriodMinutes(period)
 
@@ -179,6 +169,12 @@ export default function OvertimeApplication({ employeeName, previewOnly = false,
       setReason('')
       setWork('')
       setSuccess('Overtime application submitted to your assigned approver.')
+      setLoaded(false)
+      const snapshot = await fetchOvertimeAttendanceOptions()
+      setEntries(snapshot.entries)
+      setEditingEntries(snapshot.editingEntries)
+      setCutoff(snapshot.cutoff)
+      setLoaded(true)
     } catch (cause) {
       setError(errorText(cause))
     } finally {
@@ -228,7 +224,7 @@ export default function OvertimeApplication({ employeeName, previewOnly = false,
                 }} className={inputClass}>
                   <option value="">Select a type</option>
                   {types.map((item) => <option key={item} value={item} disabled={!available.includes(item)}>
-                    {labels[item]}{!selected ? ' - select attendance first' : potential(selected, item) <= 0 ? ' - no calculated minutes' : !available.includes(item) ? ' - already pending/approved' : ''}
+                    {labels[item]}{!selected ? ' - select attendance first' : !available.includes(item) ? ' - unavailable' : ''}
                   </option>)}
                 </select>
                 <p className="mt-1 text-xs font-normal leading-5 text-slate-500">Regular overtime: outside scheduled hours, excluding night hours. Night differential overtime: overtime during 10 PM–6 AM. Night-differential hours within the shift are calculated and approved automatically; no separate application is needed.</p>
@@ -292,7 +288,7 @@ export default function OvertimeApplication({ employeeName, previewOnly = false,
                 <td className="px-3 py-3">{application.supervisor_approved_minutes === null ? '--' : `${application.supervisor_approved_minutes} min`}</td>
                 <td className="px-3 py-3">{application.final_payable_minutes === null ? '--' : `${application.final_payable_minutes} min`}</td>
                 <td className="px-3 py-3"><span className={`rounded-full px-2 py-1 font-semibold ${application.status === 'APPROVED' ? 'bg-emerald-50 text-emerald-700' : application.status === 'REJECTED' ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-700'}`}>{application.status}</span>{application.rejection_reason && <p className="mt-2 max-w-xs whitespace-pre-line text-rose-700">Rejection reason: {application.rejection_reason}</p>}</td>
-                <td className="px-3 py-3">{application.attendance_record_id && ['PENDING', 'REJECTED'].includes(application.status) && !application.payroll_posted && entries.some((entry) => entry.attendanceId === application.attendance_record_id) && <button type="button" onClick={() => editApplication(application)} className="rounded-md border border-indigo-200 px-2.5 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-50">Edit</button>}</td>
+                <td className="px-3 py-3">{editingEntries[application.id] && <button type="button" onClick={() => editApplication(application)} className="rounded-md border border-indigo-200 px-2.5 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-50">Edit</button>}</td>
               </tr>)}</tbody>
             </table>
           </div>}

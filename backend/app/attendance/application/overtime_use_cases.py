@@ -1,7 +1,7 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Callable, Literal, Optional
+from typing import Callable, Literal, Optional, Sequence
 from uuid import UUID, uuid4
 
 from app.attendance.application.clock import ph_today, utc_now
@@ -82,6 +82,29 @@ class AttendanceBreakCalculationDetail:
 class OvertimeAttendanceOptions:
     cutoff: OvertimeCutoff
     attendance: list[OvertimeAttendance]
+    editing_attendance: dict[UUID, OvertimeAttendance] = field(default_factory=dict)
+
+
+def _available_overtime_attendance(
+    attendance: OvertimeAttendance,
+    applications: Sequence[OvertimeApplication],
+    exclude_application_id: UUID | None = None,
+) -> OvertimeAttendance:
+    applied_types = {
+        application.overtime_type for application in applications
+        if application.status in rules.OPEN_APPLICATION_STATUSES
+        and (exclude_application_id is None or application.id != exclude_application_id)
+    }
+    return replace(
+        attendance,
+        regular_overtime_minutes=(
+            0 if "REGULAR_OVERTIME" in applied_types else attendance.regular_overtime_minutes
+        ),
+        night_differential_overtime_minutes=(
+            0 if "NIGHT_DIFFERENTIAL_OVERTIME" in applied_types
+            else attendance.night_differential_overtime_minutes
+        ),
+    )
 
 
 @dataclass
@@ -611,9 +634,11 @@ class GetOvertimeAttendanceOptionsUseCase(_OvertimeUseCase, BaseUseCase[Overtime
                 data.user_id, cutoff.period_start, cutoff.period_end
             )
             attendance = [record for record in attendance if record.work_type.upper() != "REST"]
-            recalculated_attendance = []
+            available_attendance = []
+            editing_attendance = {}
             for listed_record in attendance:
                 record = listed_record
+                applications = await uow.overtime.list_applications_for_attendance(record.id)
                 schedule_context = (listed_record.punch_metadata or {}).get("schedule_context", {})
                 expected_out = listed_record.expected_clock_out_at
                 actual_out = listed_record.effective_clock_out
@@ -680,9 +705,22 @@ class GetOvertimeAttendanceOptionsUseCase(_OvertimeUseCase, BaseUseCase[Overtime
                                         "calculated_ot_minutes": total_minutes,
                                     },
                                 })
-                recalculated_attendance.append(record)
-            attendance = recalculated_attendance
-            options = OvertimeAttendanceOptions(cutoff=cutoff, attendance=attendance)
+                available = _available_overtime_attendance(record, applications)
+                if available.regular_overtime_minutes > 0 or available.night_differential_overtime_minutes > 0:
+                    available_attendance.append(available)
+                for application in applications:
+                    if (
+                        application.id is not None
+                        and application.overtime_type in ("REGULAR_OVERTIME", "NIGHT_DIFFERENTIAL_OVERTIME")
+                        and application.status in ("PENDING", "REJECTED")
+                        and not application.payroll_posted
+                    ):
+                        editing_attendance[application.id] = _available_overtime_attendance(
+                            record, applications, exclude_application_id=application.id,
+                        )
+            options = OvertimeAttendanceOptions(
+                cutoff=cutoff, attendance=available_attendance, editing_attendance=editing_attendance,
+            )
 
         if corrections:
             self._refresher.request_refresh(data.user_id)

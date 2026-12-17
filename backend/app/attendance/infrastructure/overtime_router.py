@@ -242,6 +242,10 @@ async def get_overtime_attendance_options(
                 period_end=options.cutoff.period_end,
             ),
             records=[_attendance_item(record) for record in options.attendance],
+            editing_records={
+                application_id: _attendance_item(record)
+                for application_id, record in options.editing_attendance.items()
+            },
         ),
     )
 

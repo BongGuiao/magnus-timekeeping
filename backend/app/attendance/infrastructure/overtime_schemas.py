@@ -86,6 +86,7 @@ class OvertimeCutoffSchema(BaseModel):
 class OvertimeAttendanceOptionsSchema(BaseModel):
     cutoff: OvertimeCutoffSchema
     records: list[RecentAttendanceItem]
+    editing_records: dict[UUID, RecentAttendanceItem] = Field(default_factory=dict)
 
 
 class AttendanceRangeRecalculationInputSchema(BaseModel):

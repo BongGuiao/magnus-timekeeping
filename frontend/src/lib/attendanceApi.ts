@@ -401,26 +401,32 @@ export async function fetchCurrentAttendancePayrollCutoff(): Promise<OvertimePay
 export async function fetchOvertimeAttendanceOptions(): Promise<{
   cutoff: OvertimePayrollCutoff
   entries: AttendanceLogEntry[]
+  editingEntries: Record<string, AttendanceLogEntry>
 }> {
   try {
     const response = await apiClient.get<ApiSuccessEnvelope<{
       cutoff: OvertimePayrollCutoff
       records: RecentAttendanceSnapshot['records']
+      editing_records: Record<string, RecentAttendanceSnapshot['records'][number]>
     }>>('/attendance/overtime-attendance-options')
+    const toEntry = (record: RecentAttendanceSnapshot['records'][number]): AttendanceLogEntry => ({
+      attendanceId: record.attendance_id,
+      date: record.date,
+      expectedTimeIn: record.expected_time_in,
+      expectedTimeOut: record.expected_time_out,
+      timeIn: record.time_in,
+      timeOut: record.time_out,
+      regularOvertimeMinutes: record.regular_overtime_minutes,
+      nightDifferentialOvertimeMinutes: record.night_differential_overtime_minutes,
+      nightDifferentialMinutes: record.night_differential_minutes,
+      status: record.status,
+    })
     return {
       cutoff: response.data.data.cutoff,
-      entries: response.data.data.records.map((record) => ({
-        attendanceId: record.attendance_id,
-        date: record.date,
-        expectedTimeIn: record.expected_time_in,
-        expectedTimeOut: record.expected_time_out,
-        timeIn: record.time_in,
-        timeOut: record.time_out,
-        regularOvertimeMinutes: record.regular_overtime_minutes,
-        nightDifferentialOvertimeMinutes: record.night_differential_overtime_minutes,
-        nightDifferentialMinutes: record.night_differential_minutes,
-        status: record.status,
-      })),
+      entries: response.data.data.records.map(toEntry),
+      editingEntries: Object.fromEntries(
+        Object.entries(response.data.data.editing_records).map(([id, record]) => [id, toEntry(record)]),
+      ),
     }
   } catch (err) {
     throw new Error(getAttendanceErrorMessage(err, 'Could not load completed attendance for the current payroll cutoff.'))
