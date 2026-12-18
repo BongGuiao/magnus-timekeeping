@@ -8,6 +8,10 @@ from app.core.exception_handlers import register_exception_handlers
 from app.core.mobile_features import router as mobile_features_router
 from app.core.mobile_update import router as mobile_update_router
 from app.auth.infrastructure.router import router as auth_router
+from app.audit.infrastructure.attendance_router import router as attendance_audit_router
+from app.audit.infrastructure.application_router import router as application_audit_router
+from app.audit.application_context import ApplicationAuditActorMiddleware, install_application_audit_context
+from app.core.database import engine
 from app.backup.router import router as backup_router
 from app.enrollment.infrastructure.router import router as enrollment_router
 from app.attendance.infrastructure.router import router as attendance_router
@@ -93,6 +97,9 @@ app = FastAPI(
     # root_path="/api/v1" 
 )
 
+install_application_audit_context(engine.sync_engine)
+app.add_middleware(ApplicationAuditActorMiddleware)
+
 # CORS configuration for Nginx reverse proxy setups
 app.add_middleware(
     CORSMiddleware,
@@ -156,4 +163,6 @@ app.include_router(schedule_uploads_router)
 app.include_router(my_schedule_assignments_router)
 app.include_router(emergency_schedule_requests_router)
 app.include_router(psgc_router)
+app.include_router(attendance_audit_router)
+app.include_router(application_audit_router)
 register_exception_handlers(app)

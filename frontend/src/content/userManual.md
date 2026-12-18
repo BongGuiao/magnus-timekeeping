@@ -60,6 +60,42 @@ Open **Help** from the account menu (the ⋮ button beside Sign Out, also availa
 
 > Times may be displayed in Philippine time. Payroll cutoff deadline inputs use the browser’s local time: verify your computer time zone and the displayed deadlines before saving.
 
+### 1.1 Audit attendance patterns (AUDITOR)
+
+On **Dashboard**, select **AUDITOR** using **View as**, then select the **Attendance Patterns** card. Auditor-only accounts open this dashboard directly. Audit tools are not in the top navigation. Only users with the current, active **AUDITOR** role can access them. HR Admin and System Admin do not receive access unless they also have AUDITOR. Authorized companies must be covered by both the auditor's current active employee assignments and an effective company-wide AUDITOR role assignment; a global AUDITOR assignment still does not grant access to other employment companies. Org-unit-restricted roles do not authorize company-wide audit evidence.
+
+1. Your current employee company is applied automatically by the backend; there is no company selector. If you have concurrent assignments, the latest effective active assignment determines the company. That company must also be authorized by your AUDITOR rights. Enter the employee code and select up to 90 inclusive days through today, then select **Review attendance**. The report shows its company code read-only. Narrow the period if the backend reports too many records.
+2. Review recorded clock-in/out punches and rejected attempts, original and corrected times, stored GPS coordinates and accuracy, work location, channel and rejection reasons. Correction-only times are identified and are not shown as original GPS captures.
+3. Review backend-calculated indicators: missing GPS/accuracy, low precision above 100 metres, repeated coordinates in at least three recorded punches, and location changes implying over 200 km/h after subtracting both reported accuracy allowances and requiring over 1 km of remaining movement. Rejected attempts do not replace the previous recorded GPS punch used for travel calculations.
+4. Click a column heading to sort ascending; click it again to reverse the order. GPS sorts by accuracy in metres, Movement by distance from the previous punch, and Review indicators by indicator count. Missing values stay last. Sorting does not change the chronological movement calculations.
+5. Select **Export CSV** to download all entries matching the displayed employee and period, across all pages, in the selected order. The existing report limits still apply; narrow the period if instructed. Times include the Philippine timezone offset. Treat downloaded GPS and employee evidence as confidential.
+
+GPS is client-reported, not proof of physical presence. Repeated coordinates are normal at a fixed workplace; high travel speeds can reflect transport, timing or GPS errors. Existing records cannot reliably identify mock-location apps. Indicators never automatically reject, edit or discipline anyone. Missing or ambiguous historical company attribution is withheld; an empty result is not proof of no activity.
+
+This read-only viewer uses existing attendance data, not Elasticsearch. It does not delete attendance/payroll records or implement a general request-log viewer or 90-day file-log cleanup.
+
+### 1.2 Monthly application analytics (AUDITOR)
+
+On **Dashboard**, select **AUDITOR** using **View as**, then select the **Application Analytics** card. An active **AUDITOR** role is required. Company access is applied automatically using the same role and employment scope as Attendance Patterns; there is no company selector. HR Admin or System Admin alone does not grant access.
+
+1. Select the **Month** and **Filing category**, or leave **All filings** selected. Categories include OT/rest-day filings, official business, attendance corrections, leave, emergency schedules, early-out incentives, schedule uploads and invalid-attendance reviews. Payroll approvals are not included.
+2. Choose the **Month basis**:
+   - **Submission month:** first available recorded submission. Older records without a submission timestamp use creation month and are clearly marked. Resubmissions remain visible in history but do not become additional applications.
+   - **Decision month:** applications with a recorded approval or rejection during the month. An application is counted once even if reviewed several times.
+   - **Applicable work month:** applications whose work period overlaps the month, including filings made earlier. Schedule uploads use the batch submission date.
+3. Optionally enter an exact **Employee code** or **Reviewer code**. Reviewer matches assigned reviewers or recorded review/return actors. Select **Show report**.
+4. Read the summary cards and category breakdown. Counts represent applications, not hours or leave days. Select a status card to narrow the application list, or a category name to report that category. **All applications** clears the status filter. Use **Previous / Next** for more rows.
+   The separate **Export CSV** button beside **By filing category** downloads the category totals (Applications, Pending, Approved, Rejected, Cancelled and Other), including zero-count categories. It uses the displayed report's month, category, month basis and employee/reviewer filters, not pending form edits. Like the summary on screen, it includes all statuses regardless of the application list's status selection.
+5. Select **View history** beside a filing to open its reason, nature, requested/approved amounts, recorded creator and chronological actions in a dialog without scrolling to the bottom of the report. Long histories scroll inside the dialog; **Close history** or **Escape** returns to the same report position. Times are Philippine time. Return/rejection remarks appear when captured.
+6. Click an application column heading to sort across all pages; click again to reverse the order. Missing values stay last. Filed uses the recorded submission date or the clearly labelled creation-date fallback.
+7. Select **Export CSV** to download all matching applications, not just the visible page, using the displayed report's month, category, month basis, employee/reviewer filters, status selection and sort order. Unsubmitted filter edits are not exported. The file includes applicant details, reasons, recorded submission/decision times and decision actors; full action timelines remain in **View history**. Company access is still enforced by the backend. Protect downloaded employee and approval information as confidential.
+
+**How to read the figures:** Status is the latest state recorded within your authorized company scope, not a frozen month-end snapshot. Therefore, a filing approved in the selected decision month and later returned may appear pending. Average decision turnaround measures the first available recorded submission to the latest recorded decision; it is not the average of individual approval cycles. Missing or invalid time intervals are excluded, with the usable sample count shown.
+
+**Historical limits:** Durable history starts when the audit schema is installed. Older filings may show **Not recorded** or an incomplete-history warning; an update time is never substituted for an approval time. Existing stored reviewer information is shown only when available. Unknown system/offline actors are not guessed. Current catalogue names, where shown, are labelled as such, not presented as historical names. Ambiguous company attribution and mixed-company schedule batches are withheld.
+
+This page is read-only. It does not approve, edit or delete applications, and it requires no Elasticsearch or mobile update. **Retention: application/approval audit history has no automatic expiry (indefinite retention under the current implementation), not a 90-day limit.** This append-only business evidence is separate from technical logs. Full history begins when audit capture is installed; older actions cannot be reconstructed if they were never recorded.
+
 ## 2. Employee self-service
 
 ### 2.1 Review attendance and schedule

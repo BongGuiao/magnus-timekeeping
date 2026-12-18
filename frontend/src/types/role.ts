@@ -2,6 +2,7 @@ export const dashboardRoles = [
   'administrator',
   'manager',
   'supervisor',
+  'auditor',
   'employee',
 ] as const
 
@@ -24,6 +25,8 @@ export function normalizeDashboardRole(value: string | null): DashboardRole {
       return 'manager'
     case 'supervisor':
       return 'supervisor'
+    case 'auditor':
+      return 'auditor'
     case 'employee':
     case 'user':
     default:

@@ -9,6 +9,7 @@ const roleDescriptions: Record<DashboardRole, string> = {
   administrator: 'Review organization-wide attendance, leave, and workforce activity.',
   manager: 'Review your team’s attendance, leave requests, and work hours.',
   supervisor: 'Monitor shift attendance and follow up on exceptions.',
+  auditor: 'Review application histories and attendance evidence within your authorized companies.',
   employee: 'Review your attendance, leave balances, and time records.',
 }
 

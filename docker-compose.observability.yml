@@ -1,0 +1,102 @@
+services:
+  elastic_certs_setup:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_STACK_VERSION:-8.19.24}
+    profiles: ["observability"]
+    user: "0:0"
+    entrypoint: ["/bin/bash", "/setup-certs.sh"]
+    volumes:
+      - ./observability/setup-certs.sh:/setup-certs.sh:ro
+      - elastic_public_ca:/public-ca
+      - elastic_node_certs:/node-certs
+      - elastic_kibana_certs:/kibana-certs
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_STACK_VERSION:-8.19.24}
+    mem_limit: 2g
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "true"
+      xpack.security.enrollment.enabled: "false"
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?Set ELASTIC_PASSWORD in the production .env}
+      ES_JAVA_OPTS: "-Xms1g -Xmx1g"
+      xpack.security.http.ssl.enabled: "true"
+      xpack.security.http.ssl.key: certs/elasticsearch.key
+      xpack.security.http.ssl.certificate: certs/elasticsearch.crt
+      xpack.security.http.ssl.certificate_authorities: public-ca/ca.crt
+      xpack.security.transport.ssl.enabled: "true"
+      xpack.security.transport.ssl.key: certs/elasticsearch.key
+      xpack.security.transport.ssl.certificate: certs/elasticsearch.crt
+      xpack.security.transport.ssl.certificate_authorities: public-ca/ca.crt
+      xpack.security.transport.ssl.verification_mode: certificate
+    volumes: !override
+      - elastic_production_data:/usr/share/elasticsearch/data
+      - elastic_node_certs:/usr/share/elasticsearch/config/certs:ro
+      - elastic_public_ca:/usr/share/elasticsearch/config/public-ca:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - curl -s --cacert /usr/share/elasticsearch/config/public-ca/ca.crt https://localhost:9200/ | grep -q '"status":401'
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
+    depends_on:
+      elastic_certs_setup:
+        condition: service_completed_successfully
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:${ELASTIC_STACK_VERSION:-8.19.24}
+    mem_limit: 2g
+    environment:
+      NODE_OPTIONS: "--max-old-space-size=1024"
+      ELASTICSEARCH_HOSTS: '["https://elasticsearch:9200"]'
+      ELASTICSEARCH_USERNAME: kibana_system
+      ELASTICSEARCH_PASSWORD: ${KIBANA_PASSWORD:?Set KIBANA_PASSWORD in the production .env}
+      ELASTICSEARCH_SSL_CERTIFICATEAUTHORITIES: /usr/share/kibana/config/public-ca/ca.crt
+      SERVER_SSL_ENABLED: "true"
+      SERVER_SSL_CERTIFICATE: /usr/share/kibana/config/certs/kibana.crt
+      SERVER_SSL_KEY: /usr/share/kibana/config/certs/kibana.key
+      XPACK_SECURITY_ENCRYPTIONKEY: ${KIBANA_SECURITY_KEY:?Set KIBANA_SECURITY_KEY in the production .env}
+      XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY: ${KIBANA_SAVED_OBJECTS_KEY:?Set KIBANA_SAVED_OBJECTS_KEY in the production .env}
+      XPACK_REPORTING_ENCRYPTIONKEY: ${KIBANA_REPORTING_KEY:?Set KIBANA_REPORTING_KEY in the production .env}
+    volumes:
+      - elastic_public_ca:/usr/share/kibana/config/public-ca:ro
+      - elastic_kibana_certs:/usr/share/kibana/config/certs:ro
+      - kibana_production_data:/usr/share/kibana/data
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:${ELASTIC_STACK_VERSION:-8.19.24}
+    user: "0:0"
+    mem_limit: 512m
+    command: ["filebeat", "-e"]
+    environment:
+      ELASTICSEARCH_API_KEY: ${FILEBEAT_API_KEY:-}
+    volumes: !override
+      - ./observability/filebeat.prod.yml:/usr/share/filebeat/filebeat.yml:ro
+      - ./observability/magnus-ilm.prod.json:/usr/share/filebeat/magnus-ilm.json:ro
+      - requestlogs:/var/log/magnus:ro
+      - filebeat_production_data:/usr/share/filebeat/data
+      - elastic_public_ca:/usr/share/filebeat/public-ca:ro
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+
+  web:
+    volumes: !override
+      - ./static:/app/static
+      - requestlogs:/var/log/magnus
+    environment:
+      REQUEST_LOGGING_ENABLED: "true"
+      REQUEST_LOG_DIRECTORY: /var/log/magnus
+      ELASTICSEARCH_URL: ""
+
+volumes:
+  elastic_public_ca:
+  elastic_node_certs:
+  elastic_kibana_certs:
+  elastic_production_data:
+  kibana_production_data:
+  filebeat_production_data:

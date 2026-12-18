@@ -1,5 +1,127 @@
 # Magnus Timekeeping
 
+## AUDITOR attendance-pattern review
+
+**Dashboard > Auditor mode > Attendance Patterns** is a read-only web viewer backed by
+`GET /attendance/audit/patterns`.
+All company filtering, evidence parsing, summary counts and pattern detection
+run in the backend. It uses existing attendance and rejected-punch records;
+Elasticsearch, Kibana, Filebeat and a mobile rebuild are not required.
+
+The API checks the current database AUDITOR role, not JWT role claims or
+frontend visibility. It intersects active employee company assignments with
+effective company-wide AUDITOR role assignments. Global AUDITOR roles remain
+limited to the auditor's employment companies. Org-unit roles do not grant
+company-wide audit access. HR_ADMIN/SYSTEM_ADMIN alone have no bypass.
+Attendance Patterns automatically uses the auditor's latest active employee
+company assignment (effective date, creation time, then ID order), and requires
+AUDITOR authorization for that company. There is no company selector or accepted
+company override; another authorized company is never substituted if the current
+one is missing or unauthorized. The returned company code is shown read-only.
+Historical evidence requires a matching stored geofence company or a unique
+historical employment company; conflicting/ambiguous evidence is withheld.
+Queries cover one employee and at most 90 inclusive past/current days, with
+explicit errors above 500 attendance records or 500 rejected attempts.
+
+GPS indicators are review aids, not proof of spoofing. High-speed warnings
+require both accuracy values, over 1 km of accuracy-adjusted movement and over
+200 km/h. Original timestamps anchor GPS travel comparisons; correction-only
+times have no original GPS evidence. No attendance or payroll data is changed
+or purged. General file-log viewing and 90-day archive cleanup are not part of
+this viewer.
+
+Deployment: run `backend/sql/20261218_auditor_attendance_patterns_role.sql` if
+AUDITOR is not already configured, using the usual `psql -v ON_ERROR_STOP=1`
+workflow. This only adds a role catalog entry; no schema migration is required.
+An authorized administrator must then assign AUDITOR to the intended accounts
+through each employee's **Roles** panel, with the intended company, effective
+dates and no org-unit restriction. Review an existing inactive role before
+enabling it; the setup SQL does not overwrite existing role configuration.
+Deploy the updated source and rebuild/recreate only backend and frontend:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod.yml build web frontend
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-deps web frontend
+```
+
+Do not add the optional observability overlay for this feature.
+
+## AUDITOR monthly application analytics
+
+**Dashboard > Auditor mode > Application Analytics** provides monthly counts, category breakdowns
+and application/approval timelines. Categories cover OT/rest-day filings, OB,
+attendance corrections, leave, emergency schedules, early-out incentives,
+schedule uploads and invalid-attendance reviews. Payroll approvals are not
+included. There is no company selector: both report and detail endpoints enforce
+the same current AUDITOR/company scope described above. Filtering, aggregation
+and pagination are backend-owned.
+
+Both audit detail grids have sortable column headings and **Export CSV**.
+The backend sorts before pagination; CSV exports include every matching row in
+the selected order and automatic company scope, not only the current page.
+Application exports retain the applied month/category/basis, employee/reviewer
+filters and status drilldown; pending form edits are ignored. Full approval
+timelines remain in **View history**. Attendance exports retain the existing
+90-day/source limits and chronological GPS calculations regardless of display
+order. CSV text is spreadsheet-formula protected, timestamps use Philippine
+time, and download responses are not cached. Protect exported employee, GPS and
+approval information as confidential. Sorting/export requires the matching
+backend and frontend but no additional schema migration.
+
+**By filing category** also has its own **Export CSV** for category totals,
+including zero-count categories. It uses the applied report filters and the
+same backend aggregation as the on-screen summary, independently of the
+application list's status drilldown.
+
+Application audit history has **no automatic expiry** under the current
+implementation; it is not deleted after 90 days. The append-only event table
+rejects updates/deletes/truncation. Full history begins when audit capture is
+installed, and previously unrecorded actions cannot be reconstructed.
+
+Select **AUDITOR** in the dashboard's **View as** selector when multiple roles
+are assigned. Auditor-only accounts open the Auditor dashboard directly.
+Audit tools are dashboard cards, not a top-navigation menu.
+
+Before deploying the matching backend and frontend, back up the database and
+apply `backend/sql/20261218_application_audit.sql` using the existing production
+SQL workflow. For an untracked production database, run from the repository root
+in the production Bash shell:
+
+```bash
+docker exec -i postgres_db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/sql/20261218_application_audit.sql
+```
+
+Use the actual PostgreSQL container name if it differs. The guarded script can
+be reapplied without deleting history. Alembic-managed databases can instead
+upgrade through `e2a4c6e8f0b3`. Do not stamp an untracked database merely to run
+this migration. Missing audit setup returns an explicit service error.
+Then use the backend/frontend rebuild commands above. No mobile rebuild,
+Elasticsearch, Kibana or Filebeat is required.
+
+If both audit tools return **Not Found**, check the deployed backend, not just
+the frontend. Gunicorn does not automatically reload mounted Python source:
+rebuild/recreate `web` as above after updating it. A credential-free request to
+`/attendance/audit/companies` must reach authentication (401/403), not return 404.
+Missing application-audit schema instead produces an explicit 503 after
+authentication. Do not change role assignments or reset the database to fix
+missing routes.
+
+The schema adds an append-only event table and transactional source-table
+triggers. Future successful changes preserve whitelisted snapshots, verified
+request actors when available, reasons and server timestamps; rollbacks leave
+no audit events. System/offline changes may have no recorded actor. Historical
+records are not backfilled with invented approver timestamps: missing evidence
+is labelled explicitly, and `updated_at` is never treated as approval time.
+Ambiguous company attribution and mixed-company schedule uploads are withheld.
+Recorded status means the latest state within authorized company scope, not a
+month-end snapshot. See manual section 1.2 for month and turnaround definitions.
+
+Keep this business history separate from disposable technical logs. No automatic
+90-day deletion is applied to application history. Database triggers prevent
+ordinary updates/deletes, not tampering by a database owner or superuser.
+Direct SQL text writes can capture changes without a request actor; use the
+authenticated application workflows when actor attribution is required.
+
 ## Docker Compose environments
 
 The base `docker-compose.yml` defines the shared services. Combine it with
@@ -603,6 +725,10 @@ because the base configuration is intended for development. Do not enable the
 `observability` profile in production until Elasticsearch authentication,
 network access, and log collection have been configured securely. Back up the
 database before applying reviewed migrations.
+
+For secured, opt-in location logging with automatic 90-day Elasticsearch
+retention, follow [production observability activation](observability/README.md#secure-production-activation-location-logs-90-days).
+Use its additional Compose overlay; the plain profile is still development-only.
 
 Face-enrollment resets have a PostgreSQL audit trail independent of that logging
 stack. Before deploying the reset feature, apply

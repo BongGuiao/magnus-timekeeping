@@ -97,7 +97,8 @@ function dashboard(role, permissions, admin = false, onNavigate, apiOverrides = 
   }).default
   return () => {
     index = 0
-    const tree = Dashboard({ employeeName: 'Test employee', onNavigate })
+    const selected = Dashboard({ employeeName: 'Test employee', onNavigate })
+    const tree = selected.type(selected.props)
     const overview = find(tree, (node) => node.type === TeamOverview)
     return { tree, overview, html: renderToStaticMarkup(tree) }
   }
@@ -117,6 +118,22 @@ test('compact overview displays counts and invokes accessible review actions', (
   assert.ok(html.includes('aria-expanded="true"'))
   find(tree, (node) => node.type === 'button' && node.props['aria-expanded'] === true).props.onClick()
   assert.equal(clicked, true)
+})
+
+test('Auditor dashboard shares the compact overview and uses module links rather than expandable reviews', () => {
+  const navigated = []
+  const { overview, html } = dashboard('auditor', [], false, (view) => navigated.push(view), {}, 'AUDITOR')()
+  assert.equal(overview.props.role, 'auditor')
+  assert.match(html, /aria-label="Auditor overview"/)
+  assert.match(html, /auditor dashboard/)
+  assert.match(html, /Today/)
+  assert.match(html, /Audit tools/)
+  assert.match(html, /Application Analytics/)
+  assert.match(html, /Attendance Patterns/)
+  assert.doesNotMatch(html, /aria-expanded=/)
+  assert.doesNotMatch(html, /Review queue/)
+  overview.props.reviews.forEach((review) => review.onClick())
+  assert.deepEqual(navigated, ['application-audit', 'attendance-audit'])
 })
 
 test('return-to-work monitoring is scoped to HR and team dashboards and shares the review panel', () => {

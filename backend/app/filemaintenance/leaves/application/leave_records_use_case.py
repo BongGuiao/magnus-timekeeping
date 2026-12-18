@@ -603,6 +603,7 @@ class LeaveApplicationUseCase:
                 balance_after_minutes=entitlement.available_minutes,
                 remarks=f"Returned {application.application_no} for approval: {reason}", posted_by=actor_id,
             ))
+            await session.flush()
             for day in days:
                 day.approved_paid_minutes = 0
                 day.approved_unpaid_minutes = 0

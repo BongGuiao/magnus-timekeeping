@@ -207,7 +207,37 @@ interface DeviceReviewDraft {
   reason: string
 }
 
-export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Props) {
+export default function Dashboard(props: Props) {
+  const [roleCode, setRoleCode] = useState(getSelectedDashboardRoleCode)
+  useEffect(() => {
+    const updateRole = () => setRoleCode(getSelectedDashboardRoleCode())
+    window.addEventListener('dashboard-role-change', updateRole)
+    return () => window.removeEventListener('dashboard-role-change', updateRole)
+  }, [])
+  const isAuditor = roleCode.trim().toUpperCase() === 'AUDITOR'
+    && getAvailableRoleCodes().some((code) => code.trim().toUpperCase() === 'AUDITOR')
+  return isAuditor ? <AuditorDashboard {...props} /> : <OperationalDashboard {...props} />
+}
+
+export function AuditorDashboard({ employeeName, onNavigate, onLoggedOut }: Props) {
+  const { logout } = useLogout({ onLoggedOut })
+  return (
+    <div className="min-h-screen bg-slate-100 pb-10">
+      <TopNav employeeName={employeeName} activeView="dashboard" onNavigate={onNavigate} onSignOut={logout} />
+      <main className="w-full px-4 pt-4 sm:px-6 lg:px-8">
+        <TeamOverview role="auditor" employeeName={employeeName} metrics={[]}
+          reviews={[
+            { id: 'application-audit', label: 'Application Analytics', open: false, onClick: () => onNavigate?.('application-audit') },
+            { id: 'attendance-audit', label: 'Attendance Patterns', open: false, onClick: () => onNavigate?.('attendance-audit') },
+          ]}
+          reviewNotice={<p className="mb-3 text-xs text-slate-500">Company access is applied by the backend using your current AUDITOR rights. Attendance indicators are review aids, not proof of GPS spoofing.</p>}
+        />
+      </main>
+    </div>
+  )
+}
+
+function OperationalDashboard({ employeeName, onNavigate, onLoggedOut }: Props) {
   const data = mockDashboardData
   const { logout } = useLogout({ onLoggedOut })
   const [dashboardRole, setDashboardRole] = useState(() => ({
@@ -873,6 +903,7 @@ export default function Dashboard({ employeeName, onNavigate, onLoggedOut }: Pro
     description: string
     metrics: { label: string; value: string | number; hint: string; icon: string; accent: 'indigo' | 'rose' | 'amber' | 'emerald' }[]
   }> = {
+    auditor: { title: 'Auditor dashboard', description: 'Read-only audit reviews.', metrics: [] },
     administrator: {
       title: 'Organization Overview',
       description: 'Organization-wide attendance and leave indicators.',

@@ -47,6 +47,8 @@ import {
 } from '../../types/role'
 
 export type NavView =
+  | 'application-audit'
+  | 'attendance-audit'
   | 'dashboard'
   | 'enrollment'
   | 'attendance'

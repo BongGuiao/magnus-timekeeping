@@ -1,0 +1,52 @@
+filebeat.inputs:
+  - type: filestream
+    id: magnus-production-location-logs
+    paths:
+      - /var/log/magnus/*.ndjson*
+    parsers:
+      - ndjson:
+          target: ""
+          expand_keys: true
+          add_error_key: true
+
+processors:
+  - drop_event:
+      when:
+        not:
+          or:
+            - equals:
+                event.dataset: magnus.location_audit
+            - and:
+                - equals:
+                    event.dataset: magnus.requests
+                - regexp:
+                    url.path: '^/locations(/|$)'
+  - add_fields:
+      target: ""
+      fields:
+        service:
+          environment: production
+
+output.elasticsearch:
+  hosts: ["https://elasticsearch:9200"]
+  api_key: "${ELASTICSEARCH_API_KEY:}"
+  username: "${ELASTICSEARCH_USERNAME:}"
+  password: "${ELASTICSEARCH_PASSWORD:}"
+  ssl.certificate_authorities: ["/usr/share/filebeat/public-ca/ca.crt"]
+  ssl.verification_mode: full
+
+queue.disk:
+  max_size: 1GB
+
+setup.ilm.enabled: true
+setup.ilm.policy_name: magnus-request-logs
+setup.ilm.policy_file: /usr/share/filebeat/magnus-ilm.json
+setup.ilm.check_exists: false
+setup.ilm.overwrite: false
+setup.template.enabled: false
+setup.template.settings:
+  index.number_of_shards: 1
+  index.number_of_replicas: 0
+
+logging.level: info
+logging.to_files: false

@@ -1,6 +1,6 @@
-import csv
 from collections.abc import Iterable, Sequence
-from io import StringIO
+
+from app.core.csv_export import export_csv
 
 
 EMPLOYEE_EXPORT_FIELDS = (
@@ -17,16 +17,7 @@ PERSONAL_DETAILS_EXPORT_FIELDS = (
 
 
 def employee_export_csv(rows: Iterable[Sequence[object]]) -> str:
-    output = StringIO(newline="")
-    writer = csv.writer(output, quoting=csv.QUOTE_ALL)
-    writer.writerow((*EMPLOYEE_EXPORT_FIELDS, *PERSONAL_DETAILS_EXPORT_FIELDS))
-    for row in rows:
-        values = []
-        for value in row:
-            text = "" if value is None else str(value)
-            # Quoting alone does not prevent spreadsheets from evaluating formulas.
-            if text.lstrip().startswith(("=", "+", "-", "@")) or text.startswith(("\t", "\r", "\n")):
-                text = "'" + text
-            values.append(text)
-        writer.writerow(values)
-    return "\ufeff" + output.getvalue()
+    return export_csv(
+        (*EMPLOYEE_EXPORT_FIELDS, *PERSONAL_DETAILS_EXPORT_FIELDS),
+        ([None if value is None else str(value) for value in row] for row in rows),
+    )

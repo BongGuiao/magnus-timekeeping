@@ -6,6 +6,8 @@ import Enrollment from './pages/Enrollment'
 import Attendance from './pages/Attendance'
 import AttendanceMergeManagement from './pages/AttendanceMergeManagement'
 import TardinessReview from './pages/TardinessReview'
+import AttendanceAudit from './pages/AttendanceAudit'
+import ApplicationAudit from './pages/ApplicationAudit'
 import NoticeTemplates from './pages/NoticeTemplates'
 import AttendanceRecalculation from './pages/AttendanceRecalculation'
 import MySchedule from './pages/MySchedule'
@@ -74,6 +76,8 @@ const payrollUseCases = new PayrollUseCases(new HttpPayrollRepository())
 const offCyclePayrollUseCases = new OffCyclePayrollUseCases(new HttpOffCyclePayrollRepository())
 
 const navViews: NavView[] = [
+  'application-audit',
+  'attendance-audit',
   'mobile-devices',
   'kiosk-devices',
   'dashboard', 'enrollment', 'attendance', 'attendance-detail-report', 'attendance-org-unit-summary', 'annual-tax-certificates', 'attendance-recalculation', 'companies', 'org-units', 'org-unit-types', 'locations', 'location-types',
@@ -168,6 +172,18 @@ function App() {
         localStorage.setItem('role_codes', JSON.stringify(authorization.role_codes))
         localStorage.setItem('permission_codes', JSON.stringify(authorization.permission_codes))
         localStorage.setItem('feature_codes', JSON.stringify(authorization.feature_codes ?? []))
+        if (!authorization.role_codes.some((code) => code.trim().toUpperCase() === 'AUDITOR')) {
+          setOpenViews((tabs) => {
+            const authorizedTabs = tabs.filter((tab) => tab !== 'attendance-audit' && tab !== 'application-audit')
+            sessionStorage.setItem('open_views', JSON.stringify(authorizedTabs))
+            return authorizedTabs
+          })
+          setView((current) => {
+            if (current !== 'attendance-audit' && current !== 'application-audit') return current
+            sessionStorage.setItem('active_view', 'dashboard')
+            return 'dashboard'
+          })
+        }
         if (authorization.employee_code) {
           localStorage.setItem('employee_code', authorization.employee_code)
         } else {
@@ -271,6 +287,14 @@ function App() {
 
   function renderView(currentView: NavView) {
     const view = currentView
+    if (view === 'attendance-audit' || view === 'application-audit') {
+      return getSelectedDashboardRoleCode().trim().toUpperCase() === 'AUDITOR'
+        && getAvailableRoleCodes().some((code) => code.trim().toUpperCase() === 'AUDITOR')
+        ? view === 'application-audit'
+          ? <ApplicationAudit employeeName={employeeName} onNavigate={navigateTo} onLoggedOut={logout} />
+          : <AttendanceAudit employeeName={employeeName} onNavigate={navigateTo} onLoggedOut={logout} />
+        : <Dashboard employeeName={employeeName} onNavigate={navigateTo} onLoggedOut={logout} />
+    }
     const requiredPermissionByView: Partial<Record<NavView, string | string[]>> = {
       attendance: ['attendance.read_own', 'attendance.read_team', 'attendance.read_org'],
       'attendance-merge-management': ['attendance.read_own', 'attendance.read_team', 'attendance.read_org', 'payroll.manage'],
