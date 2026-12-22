@@ -55,15 +55,18 @@ def validate_capture(payload: dict, permit: dict, received_at: datetime) -> None
         raise ValueError("Offline event sequence must be positive.")
 
 
+def distance_meters(latitude: float, longitude: float, other_latitude: float, other_longitude: float) -> float:
+    lat1, lat2 = math.radians(latitude), math.radians(other_latitude)
+    dlat = lat2 - lat1
+    dlon = math.radians(other_longitude - longitude)
+    a = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+    return 6371008.8 * 2 * math.atan2(math.sqrt(a), math.sqrt(max(0, 1 - a)))
+
+
 def circle_contains(fence: dict, latitude: float, longitude: float, accuracy: float) -> bool:
     if fence["shape"] != "CIRCLE" or accuracy > fence["maximum_gps_accuracy_meters"]:
         return False
     radius = fence.get("radius_meters")
     if radius is None or radius <= 0 or fence.get("latitude") is None or fence.get("longitude") is None:
         return False
-    lat1, lat2 = math.radians(latitude), math.radians(fence["latitude"])
-    dlat = lat2 - lat1
-    dlon = math.radians(fence["longitude"] - longitude)
-    a = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
-    distance = 6371008.8 * 2 * math.atan2(math.sqrt(a), math.sqrt(max(0, 1 - a)))
-    return distance + accuracy <= radius
+    return distance_meters(latitude, longitude, fence["latitude"], fence["longitude"]) + accuracy <= radius

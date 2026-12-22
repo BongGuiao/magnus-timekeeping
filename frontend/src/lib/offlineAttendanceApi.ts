@@ -14,6 +14,55 @@ export interface OfflineReviewEvent {
   payload: { latitude: number; longitude: number; accuracy: number; device_uuid: string }
 }
 
+export type OfflineAuditScope = 'auditor' | 'hr' | 'team'
+export type OfflineAuditState = 'all' | 'pending' | 'closed' | 'accepted' | 'rejected'
+
+export interface OfflineAuditEvent {
+  event_id: string
+  employee_code: string | null
+  action: string | null
+  captured_at: string
+  received_at: string
+  status: 'NEEDS_REVIEW' | 'ACCEPTED' | 'REJECTED'
+  reason: string | null
+  clock_trusted: boolean | null
+  attendance_id: string | null
+  reviewed_at: string | null
+  reviewer_code: string | null
+  review_notes: string | null
+  location: {
+    latitude: number | null
+    longitude: number | null
+    accuracy_meters: number | null
+    geofences: Array<{
+      name: string | null
+      location_type: string | null
+      shape: string | null
+      radius_meters: number | null
+      distance_meters: number | null
+      fits_snapshot: boolean | null
+    }>
+  }
+}
+
+export async function fetchOfflineAudit(
+  scope: OfflineAuditScope, fromDate: string, toDate: string,
+  state: OfflineAuditState, employeeCode: string, offset: number,
+): Promise<{ items: OfflineAuditEvent[]; next_offset: number | null }> {
+  try {
+    const response = await apiClient.get<ApiSuccessEnvelope<{ items: OfflineAuditEvent[]; next_offset: number | null }>>(
+      '/attendance/audit/offline',
+      { params: {
+        scope, from_date: fromDate, to_date: toDate, state, offset, limit: 50,
+        ...(employeeCode.trim() ? { employee_code: employeeCode.trim() } : {}),
+      } },
+    )
+    return response.data.data
+  } catch (error) {
+    return rethrow(error)
+  }
+}
+
 interface OfflineApprovalResult {
   event_id: string
   status: 'ACCEPTED'

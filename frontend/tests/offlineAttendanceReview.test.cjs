@@ -19,7 +19,7 @@ function panel(employeeCode, api = {}) {
   }
   const moduleExports = {}
   let stateIndex = 0
-  const states = [[event], true, false, null, {}, {}, null]
+  const states = [[event], true, false, null, {}, {}, null, {}]
   runInNewContext(code, {
     exports: moduleExports,
     Error,
@@ -95,14 +95,38 @@ test('failed approval keeps the event available and does not report success', as
   assert.doesNotMatch(html, /approved and applied to attendance/)
 })
 
-test('mark reviewed remains separate and never calls approval', async () => {
+test('closing without applying is separate, confirmed, and never calls approval', async () => {
   let reviews = 0
   const render = panel('EMP-001', {
     reviewOfflineEvent: async () => { reviews++ },
     approveOfflineEvent: async () => { assert.fail('Unexpected punch approval') },
   })
+  const tree = render()
+  const alternatives = find(tree, (node) => node.type === 'details')
+  assert.ok(alternatives)
+  assert.notEqual(alternatives.props.open, true)
+  assert.equal(find(alternatives, (node) => node.props.children === 'Approve and apply offline punch'), null)
+  assert.ok(find(alternatives, (node) => node.props.children === 'Close without applying'))
   find(render(), (node) => node.type === 'textarea').props.onChange({ target: { value: 'Handled by correction' } })
-  find(render(), (node) => node.props.children === 'Mark reviewed (no payroll changes)').props.onClick()
+  let button = find(render(), (node) => node.props.children === 'Close without applying')
+  assert.equal(button.props.disabled, true)
+  button.props.onClick()
+  await new Promise(setImmediate)
+  assert.equal(reviews, 0)
+  assert.match(renderToStaticMarkup(render()), /closing this review will not apply the punch/)
+  const checkboxes = []
+  function collect(node) {
+    if (!node || typeof node !== 'object') return
+    if (node.props?.type === 'checkbox') checkboxes.push(node)
+    for (const child of React.Children.toArray(node.props?.children)) collect(child)
+  }
+  collect(render())
+  checkboxes[0].props.onChange({ target: { checked: true } })
+  assert.equal(find(render(), (node) => node.props.children === 'Close without applying').props.disabled, true)
+  checkboxes[1].props.onChange({ target: { checked: true } })
+  button = find(render(), (node) => node.props.children === 'Close without applying')
+  assert.equal(button.props.disabled, false)
+  button.props.onClick()
   await new Promise(setImmediate)
   assert.equal(reviews, 1)
   assert.match(renderToStaticMarkup(render()), /No attendance punch was applied/)

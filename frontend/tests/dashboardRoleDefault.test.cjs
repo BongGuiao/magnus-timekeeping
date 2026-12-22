@@ -53,7 +53,7 @@ test('assigned employee and auditor modes can be selected independently', () => 
   assert.equal(roles.getSelectedDashboardRole(), 'employee')
 })
 
-test('Auditor dashboard exposes both review tools without mounting operational dashboards', () => {
+test('Auditor dashboard exposes audit tools without mounting operational dashboards', () => {
   const exports = {}
   const roles = load({
     role_codes: JSON.stringify(['EMPLOYEE', 'AUDITOR']), dashboard_role_code: 'AUDITOR',
@@ -67,7 +67,7 @@ test('Auditor dashboard exposes both review tools without mounting operational d
   ).outputText, {
     exports,
     require(name) {
-      if (name === 'react') return { useState: (initial) => [initial(), () => {}], useEffect() {} }
+      if (name === 'react') return { useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect() {} }
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx }
       if (name === '../types/role') return roles
       if (name === '../hooks/useLogout') return { useLogout: () => ({ logout() {} }) }
@@ -87,7 +87,8 @@ test('Auditor dashboard exposes both review tools without mounting operational d
   const [overview] = overviews(tree)
   assert.equal(overview.props.role, 'auditor')
   const tools = overview.props.reviews
-  assert.equal(tools.length, 2)
-  tools.forEach((tool) => tool.onClick())
+  assert.equal(tools.length, 3)
+  assert.equal(tools[2].label, 'Offline attendance audit')
+  tools.slice(0, 2).forEach((tool) => tool.onClick())
   assert.deepEqual(navigated, ['application-audit', 'attendance-audit'])
 })

@@ -74,6 +74,16 @@ GPS is client-reported, not proof of physical presence. Repeated coordinates are
 
 This read-only viewer uses existing attendance data, not Elasticsearch. It does not delete attendance/payroll records or implement a general request-log viewer or 90-day file-log cleanup.
 
+### 1.1a Offline attendance audit
+
+On Dashboard, open **Offline attendance audit**. AUDITOR users see events attributed unambiguously to their currently authorized company at capture time. HR Admins see other employees' events across the organization; org-unit approvers see other employees currently routed to them for attendance corrections. Employee-view access and supervisor title alone do not grant access.
+
+Choose a captured-date range of up to 90 days, an optional employee code, and a status. **Needs review - pending** is the default; choose **Needs review - closed without applying** to find events marked reviewed without applying attendance, or select accepted, rejected, or all statuses. Times are Philippine time. The report shows the reason, reviewer code, review notes and linked attendance ID when available; **Not applied** means there is no linked attendance record.
+
+The report also shows the phone-reported GPS coordinates and accuracy, plus the names of all geofences saved when offline attendance was prepared. For circular geofences it shows the saved radius and approximate distance from the reported point to the center, and whether the reading fits the saved circle including GPS accuracy. Multiple geofences may be shown; this does not identify which one was ultimately applied. Polygon geofences have no radius or center distance. Missing evidence is shown as unavailable. GPS is client-reported and is not proof of physical presence; protect this location information.
+
+This report is read-only and uses stored offline events, not Elasticsearch. It does not include punches that have not reached the server, restore deleted photos, reopen closed reviews, or approve punches. Pending punches must be handled through **Offline attendance review**; previously closed events require the HR correction process. Missing or ambiguous company attribution is withheld from auditors and is not proof that no event exists. Deploy the backend and web frontend together; no database migration or mobile update is required.
+
 ### 1.2 Monthly application analytics (AUDITOR)
 
 On **Dashboard**, select **AUDITOR** using **View as**, then select the **Application Analytics** card. An active **AUDITOR** role is required. Company access is applied automatically using the same role and employment scope as Attendance Patterns; there is no company selector. HR Admin or System Admin alone does not grant access.
@@ -246,7 +256,7 @@ For **Offline attendance review**, HR Admins can review other employees' pending
 
 To accept an event, verify its photo, action and original **Captured (Philippine time)** timestamp, enter review notes, select the confirmation checkbox, then choose **Approve and apply offline punch**. Approve related punches in captured-time order, starting with clock-in. Successful approval writes the punch at its captured time, records the reviewer and notes, and removes it from the review list. Refresh Attendance In and Out to see it. Approval may confirm a lost phone clock reference, but it does not bypass face, GPS, device, schedule, punch-sequence, duplicate or locked/finalized/processed-payroll checks. Blocked events remain pending with their photo; resolve them through the HR correction process.
 
-**Mark reviewed (no payroll changes)** only closes the review and never applies attendance. Both successful actions remove the retained face photo. Previously closed reviews cannot be applied through this action; use HR corrections instead. Deploy the backend and web frontend together; no database migration or employee mobile update is required for this approval action.
+For a punch that must not be added, open **Invalid punch? Close without applying** and use **Close without applying**. This is a separate alternative, not a step before approval. It closes the review without applying attendance and requires confirmation that closing cannot be undone and deletes the retained photo. Both successful actions remove the retained face photo. Previously closed reviews cannot be applied through this action; use HR corrections instead. Deploy the backend and web frontend together; no database migration or employee mobile update is required for this approval action.
 
 2. Review the employee, date, request, reason and supporting information. For overtime and rest-day work, open Overtime; the panel identifies Rest-day work and allows an approved amount up to the requested amount or rejection.
 

@@ -10,6 +10,7 @@ from app.core.mobile_update import router as mobile_update_router
 from app.auth.infrastructure.router import router as auth_router
 from app.audit.infrastructure.attendance_router import router as attendance_audit_router
 from app.audit.infrastructure.application_router import router as application_audit_router
+from app.audit.infrastructure.offline_router import router as offline_audit_router
 from app.audit.application_context import ApplicationAuditActorMiddleware, install_application_audit_context
 from app.core.database import engine
 from app.backup.router import router as backup_router
@@ -165,4 +166,5 @@ app.include_router(emergency_schedule_requests_router)
 app.include_router(psgc_router)
 app.include_router(attendance_audit_router)
 app.include_router(application_audit_router)
+app.include_router(offline_audit_router)
 register_exception_handlers(app)

@@ -46,6 +46,7 @@ import OfficialBusinessApprovalsPanel from '../components/dashboard/OfficialBusi
 import IncentiveApprovalsPanel from '../components/dashboard/IncentiveApprovalsPanel'
 import SupervisorAttendanceLocationsPanel from '../features/attendance/SupervisorAttendanceLocationsPanel'
 import OfflineAttendanceReviewPanel from '../features/attendance/OfflineAttendanceReviewPanel'
+import OfflineAttendanceAuditPanel from '../features/attendance/OfflineAttendanceAuditPanel'
 import UnresolvedAttendanceApprovals from '../features/attendance/UnresolvedAttendanceApprovals'
 import AttendanceExceptionsPanel from '../features/attendance/AttendanceExceptionsPanel'
 import HRPunchEditPanel from '../features/attendance/HRPunchEditPanel'
@@ -221,6 +222,7 @@ export default function Dashboard(props: Props) {
 
 export function AuditorDashboard({ employeeName, onNavigate, onLoggedOut }: Props) {
   const { logout } = useLogout({ onLoggedOut })
+  const [isOfflineAuditOpen, setIsOfflineAuditOpen] = useState(false)
   return (
     <div className="min-h-screen bg-slate-100 pb-10">
       <TopNav employeeName={employeeName} activeView="dashboard" onNavigate={onNavigate} onSignOut={logout} />
@@ -229,9 +231,11 @@ export function AuditorDashboard({ employeeName, onNavigate, onLoggedOut }: Prop
           reviews={[
             { id: 'application-audit', label: 'Application Analytics', open: false, onClick: () => onNavigate?.('application-audit') },
             { id: 'attendance-audit', label: 'Attendance Patterns', open: false, onClick: () => onNavigate?.('attendance-audit') },
+            { id: 'offline-audit', label: 'Offline attendance audit', open: isOfflineAuditOpen, controls: 'auditor-offline-audit', onClick: () => setIsOfflineAuditOpen((open) => !open) },
           ]}
           reviewNotice={<p className="mb-3 text-xs text-slate-500">Company access is applied by the backend using your current AUDITOR rights. Attendance indicators are review aids, not proof of GPS spoofing.</p>}
         />
+        {isOfflineAuditOpen && <div id="auditor-offline-audit"><OfflineAttendanceAuditPanel scope="auditor" /></div>}
       </main>
     </div>
   )
@@ -285,6 +289,7 @@ function OperationalDashboard({ employeeName, onNavigate, onLoggedOut }: Props) 
   const [teamAttendancePanel, setTeamAttendancePanel] = useState<TeamAttendancePanel | null>(null)
   const [adminPanel, setAdminPanel] = useState<AdminDashboardPanel | null>(null)
   const [isOfflineReviewOpen, setIsOfflineReviewOpen] = useState(false)
+  const [isOfflineAuditOpen, setIsOfflineAuditOpen] = useState(false)
   const [isAttendanceExceptionsOpen, setIsAttendanceExceptionsOpen] = useState(false)
   const [isPunchEditOpen, setIsPunchEditOpen] = useState(false)
   const [isRegularizationOpen, setIsRegularizationOpen] = useState(false)
@@ -1082,6 +1087,7 @@ function OperationalDashboard({ employeeName, onNavigate, onLoggedOut }: Props) 
     setEmployeePanel(null)
     setAdminPanel(null)
     setIsOfflineReviewOpen(false)
+    setIsOfflineAuditOpen(false)
     setIsAttendanceExceptionsOpen(false)
     setIsPunchEditOpen(false)
     setIsRegularizationOpen(false)
@@ -1196,6 +1202,10 @@ function OperationalDashboard({ employeeName, onNavigate, onLoggedOut }: Props) 
   if (canReviewOfflineAttendance) teamReviews.push({
     id: 'offline', label: 'Offline attendance review', open: isOfflineReviewOpen, controls: 'offline-attendance-review',
     onClick: () => toggleTeamReview(isOfflineReviewOpen, () => setIsOfflineReviewOpen(true)),
+  })
+  if (canReviewOfflineAttendance) teamReviews.push({
+    id: 'offline-audit', label: 'Offline attendance audit', open: isOfflineAuditOpen, controls: 'offline-attendance-audit',
+    onClick: () => toggleTeamReview(isOfflineAuditOpen, () => setIsOfflineAuditOpen(true)),
   })
   if (role === 'supervisor' && hasSupervisorRoleCode && canReviewTeamAttendance) teamReviews.push({
     id: 'locations', label: 'Team punch locations',
@@ -1334,7 +1344,7 @@ function OperationalDashboard({ employeeName, onNavigate, onLoggedOut }: Props) 
       onClick: () => toggleTeamReview(isPendingListOpen, () => setIsPendingListOpen(true)),
     })
   }
-  adminReviewItems.push(...teamReviews.filter((item) => item.id === 'offline'))
+  adminReviewItems.push(...teamReviews.filter((item) => item.id === 'offline' || item.id === 'offline-audit'))
   if (isAdmin) {
     if (canResolveAttendanceExceptions) {
       const deviceIndex = adminReviewItems.findIndex((item) => item.id === 'devices')
@@ -1511,6 +1521,9 @@ function OperationalDashboard({ employeeName, onNavigate, onLoggedOut }: Props) 
 
         {canReviewOfflineAttendance && (
           <div id="offline-attendance-review" hidden={!isOfflineReviewOpen}><OfflineAttendanceReviewPanel /></div>
+        )}
+        {canReviewOfflineAttendance && isOfflineAuditOpen && (
+          <div id="offline-attendance-audit"><OfflineAttendanceAuditPanel scope={isHrAdminDashboard ? 'hr' : 'team'} /></div>
         )}
         {canResolveAttendanceExceptions && (
           <div id="hr-attendance-exceptions" hidden={!isAttendanceExceptionsOpen}>

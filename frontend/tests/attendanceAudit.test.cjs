@@ -117,6 +117,80 @@ test('attendance audit shows backend denial rather than an empty successful revi
   assert.equal(find(tree, (node) => node.type === 'table'), undefined)
 })
 
+function createOfflineAudit(api, scope = 'team') {
+  const states = []
+  let index = 0
+  const jsx = (type, props) => ({ type, props })
+  const Panel = load(join('features', 'attendance', 'OfflineAttendanceAuditPanel.tsx'), {
+    react: {
+      useState(initial) {
+        const key = index++
+        if (!(key in states)) states[key] = typeof initial === 'function' ? initial() : initial
+        return [states[key], (value) => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
+      },
+    },
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    '../../lib/offlineAttendanceApi': api,
+    '../../lib/officialBusinessApi': { formatManilaDateTime: (value) => value },
+  }).default
+  return () => { index = 0; return Panel({ scope }) }
+}
+
+test('offline audit displays closed review evidence and sends selected scope and filters', async () => {
+  let received
+  const render = createOfflineAudit({ fetchOfflineAudit: async (...args) => {
+    received = args
+    return { items: [{
+      event_id: 'event-1', employee_code: '0756', action: 'clock_in',
+      captured_at: 'capture', received_at: 'receive', status: 'NEEDS_REVIEW',
+      reason: 'Untrusted clock', clock_trusted: false, attendance_id: null,
+      reviewed_at: 'reviewed', reviewer_code: 'SUP-1', review_notes: 'Handled',
+      location: { latitude: 14.6, longitude: 121.01, accuracy_meters: 10, geofences: [
+        { name: 'Office', location_type: 'OFFICE', shape: 'CIRCLE', radius_meters: 100, distance_meters: 25.5, fits_snapshot: true },
+        { name: 'Polygon site', location_type: 'OFFICE', shape: 'POLYGON', radius_meters: null, distance_meters: null, fits_snapshot: null },
+      ] },
+    }], next_offset: null }
+  } })
+  find(render(), (node) => node.type === 'select').props.onChange({ target: { value: 'closed' } })
+  find(render(), (node) => node.type === 'input' && !node.props.type).props.onChange({ target: { value: '0756' } })
+  find(render(), (node) => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  await flush()
+  assert.equal(received[0], 'team')
+  assert.equal(received[3], 'closed')
+  assert.equal(received[4], '0756')
+  assert.ok(find(render(), (node) => node.props?.children === 'Needs review - closed without applying'))
+  assert.ok(find(render(), (node) => node.props?.children === 'Handled'))
+  assert.ok(find(render(), (node) => node.props?.children === 'Not applied'))
+  assert.ok(find(render(), (node) => node.props?.children === 'GPS reading fits saved circle'))
+  assert.ok(find(render(), (node) => Array.isArray(node.props?.children) && node.props.children.includes('Polygon site')))
+  assert.ok(find(render(), (node) => Array.isArray(node.props?.children) && node.props.children.includes('25.5 m')))
+})
+
+test('offline audit displays authorization failures instead of an empty report', async () => {
+  const render = createOfflineAudit({ fetchOfflineAudit: async () => { throw new Error('Access denied') } }, 'auditor')
+  find(render(), (node) => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  await flush()
+  assert.equal(find(render(), (node) => node.props?.role === 'alert').props.children, 'Access denied')
+  assert.equal(find(render(), (node) => node.type === 'table'), undefined)
+})
+
+test('offline audit API sends the selected scope and omits a blank employee filter', async () => {
+  let received
+  const api = load(join('lib', 'offlineAttendanceApi.ts'), {
+    axios: { AxiosError: class AxiosError extends Error {} },
+    './apiClient': { apiClient: { get: async (...args) => {
+      received = args
+      return { data: { data: { items: [], next_offset: null } } }
+    } } },
+  })
+  await api.fetchOfflineAudit('auditor', '2026-12-01', '2026-12-22', 'closed', ' ', 50)
+  assert.equal(received[0], '/attendance/audit/offline')
+  assert.equal(received[1].params.scope, 'auditor')
+  assert.equal(received[1].params.state, 'closed')
+  assert.equal(received[1].params.offset, 50)
+  assert.equal('employee_code' in received[1].params, false)
+})
+
 test('attendance audit API preserves server payload and sends scoped query parameters', async () => {
   let received
   const api = load(join('lib', 'attendanceAuditApi.ts'), {

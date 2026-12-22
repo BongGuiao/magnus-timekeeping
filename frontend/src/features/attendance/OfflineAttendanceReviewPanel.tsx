@@ -10,6 +10,7 @@ export default function OfflineAttendanceReviewPanel() {
   const [notes, setNotes] = useState<Record<string, string>>({})
   const [confirmed, setConfirmed] = useState<Record<string, boolean>>({})
   const [success, setSuccess] = useState<string | null>(null)
+  const [closeConfirmed, setCloseConfirmed] = useState<Record<string, boolean>>({})
 
   async function load() {
     setOpened(true)
@@ -18,6 +19,7 @@ export default function OfflineAttendanceReviewPanel() {
     setSuccess(null)
     try {
       setEvents(await fetchOfflineReviewEvents())
+      setCloseConfirmed({})
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Could not load offline attendance review.')
     } finally {
@@ -28,11 +30,15 @@ export default function OfflineAttendanceReviewPanel() {
   async function finish(eventId: string, apply = false) {
     setSuccess(null)
     if (!notes[eventId]?.trim()) {
-      setError('Enter review notes before approving or marking an event reviewed.')
+      setError('Enter review notes before approving or closing the event.')
       return
     }
     if (apply && !confirmed[eventId]) {
       setError('Verify the employee, action and original captured time, then select the confirmation checkbox.')
+      return
+    }
+    if (!apply && !closeConfirmed[eventId]) {
+      setError('Confirm that closing this review will not apply the punch and cannot be undone.')
       return
     }
     setBusy(true)
@@ -43,7 +49,7 @@ export default function OfflineAttendanceReviewPanel() {
       setEvents((current) => current.filter((event) => event.event_id !== eventId))
       setSuccess(apply
         ? 'Offline punch approved and applied to attendance. Refresh Attendance In and Out to see it.'
-        : 'Event marked reviewed. No attendance punch was applied.')
+        : 'Event closed without applying the punch. No attendance punch was applied.')
     } catch (reviewError) {
       setError(reviewError instanceof Error ? reviewError.message : 'Could not save this review.')
     } finally {
@@ -74,7 +80,7 @@ export default function OfflineAttendanceReviewPanel() {
           {busy ? 'Loading...' : opened ? 'Refresh' : 'Load pending events'}
         </button>
       </div>
-      <p className="mt-2 text-sm text-slate-500">HR Admins and the employee's current org-unit approver can approve another employee's offline punch. Verify the photo and original captured time first. Approval rechecks face, location, schedule, punch sequence and payroll eligibility; only a lost phone clock reference can be overridden. Resolve blocked events through HR corrections. Marking reviewed does not apply a punch. Both actions remove the retained face photo on success.</p>
+      <p className="mt-2 text-sm text-slate-500">An HR Admin or the employee's current org-unit approver can approve another employee's offline punch. To add it to attendance, verify the photo and captured time, enter notes, confirm the verification and select Approve and apply. Do not close the event first. Approval rechecks face, location, schedule, punch sequence and payroll eligibility; only a lost phone clock reference can be overridden. Resolve blocked events through HR corrections. Both successful actions remove the retained face photo.</p>
       {error && <p role="alert" className="mt-3 text-sm text-rose-700">{error}</p>}
       {success && <p role="status" className="mt-3 text-sm text-emerald-700">{success}</p>}
       {opened && !busy && !error && events.length === 0 && <p className="mt-3 text-sm text-slate-500">No pending offline review events.</p>}
@@ -101,9 +107,18 @@ export default function OfflineAttendanceReviewPanel() {
           </label>
           <button type="button" disabled={busy || !confirmed[event.event_id] || !notes[event.event_id]?.trim()}
             onClick={() => void finish(event.event_id, true)}
-            className="mr-3 mt-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50">Approve and apply offline punch</button>
-          <button type="button" disabled={busy} onClick={() => void finish(event.event_id)}
-            className="mt-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50">Mark reviewed (no payroll changes)</button>
+            className="mt-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50">Approve and apply offline punch</button>
+          <details className="mt-5 border-t border-slate-200 pt-3">
+            <summary className="cursor-pointer text-sm font-semibold text-amber-800">Invalid punch? Close without applying</summary>
+            <p className="mt-2 text-sm text-amber-800">Use this only when the punch should not be added to attendance. This is not a step before approval.</p>
+            <label className="mt-3 flex items-start gap-2 text-sm text-amber-800">
+              <input type="checkbox" checked={closeConfirmed[event.event_id] ?? false} disabled={busy}
+                onChange={(change) => setCloseConfirmed((current) => ({ ...current, [event.event_id]: change.target.checked }))} />
+              I understand that closing this event will not apply the punch, will delete its retained photo, and cannot be undone.
+            </label>
+            <button type="button" disabled={busy || !closeConfirmed[event.event_id] || !notes[event.event_id]?.trim()} onClick={() => void finish(event.event_id)}
+              className="mt-2 rounded-lg border border-amber-700 px-4 py-2 text-sm font-semibold text-amber-800 transition hover:bg-amber-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50">Close without applying</button>
+          </details>
         </article>
       ))}
       {events.length === 50 && <p className="mt-3 text-sm text-slate-500">Showing the first 50 events. Review these and refresh to load the next events.</p>}
