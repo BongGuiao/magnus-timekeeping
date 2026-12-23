@@ -128,7 +128,7 @@ async def clock_attendance(
 ):
     """Records attendance after matching the captured face to the selected employee."""
     _require_native_attendance_client(policy)
-    if not 7 <= len(frames) <= 12:
+    if len(frames) != 3:
         raise HTTPException(422, "A complete mobile liveness frame sequence is required.")
     frame_images = [await _read_face_image(frame) for frame in frames]
     with http_errors():
@@ -191,7 +191,7 @@ async def clock_break_attendance(
 ):
     """Records a break after matching the captured face to the selected employee."""
     _require_native_attendance_client(policy)
-    if not 7 <= len(frames) <= 12:
+    if len(frames) != 3:
         raise HTTPException(422, "A complete mobile liveness frame sequence is required.")
     frame_images = [await _read_face_image(frame) for frame in frames]
     with http_errors():

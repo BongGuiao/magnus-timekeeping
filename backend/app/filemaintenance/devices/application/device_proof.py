@@ -23,10 +23,10 @@ from app.filemaintenance.devices.infrastructure.db_model import (
 
 ChallengeAction = Literal["CLOCK", "BREAK"]
 CHALLENGE_LIFETIME = timedelta(seconds=90)
-LIVENESS_BLINKS = (2, 3)
+LIVENESS_BLINKS = (1,)
 LIVENESS_INTERVALS_MS = (450, 550, 650, 750)
 LIVENESS_GESTURES = ("look_left", "look_right")
-LIVENESS_GESTURE_COUNTS = (2, 3)
+LIVENESS_GESTURE_COUNTS = (0,)
 
 
 def challenge_liveness(message: str) -> tuple[int, int, list[str]]:
@@ -103,13 +103,6 @@ def validate_liveness_evidence(message: str, evidence_json: str, frames: list[by
         raise ValueError("Mobile blinks did not satisfy the issued challenge timing.")
 
     metrics = [extract_liveness_metrics(frame) for frame in frames]
-    center_position = metrics[len(gestures)]["nose_position"]
-    for index, gesture in enumerate(gestures):
-        gesture_position = metrics[index]["nose_position"]
-        moved_left = gesture_position < center_position - 0.05
-        moved_right = gesture_position > center_position + 0.05
-        if (gesture == "look_left" and not moved_left) or (gesture == "look_right" and not moved_right):
-            raise ValueError("The required randomized head movement was not detected.")
     for index, state in enumerate(expected):
         if state == "closed" and metrics[index]["eye_ratio"] > 0.21:
             raise ValueError("A closed-eye frame was not detected.")

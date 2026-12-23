@@ -85,10 +85,10 @@ class SubmitClockPunchUseCase(BaseUseCase[ClockAttendanceOutputDTO]):
         if (
             data.liveness_json is None
             or data.frame_images is None
-            or not 7 <= len(data.frame_images) <= 12
+            or len(data.frame_images) != 3
         ):
             raise PermissionDeniedError(
-                "A complete randomized live gesture and blink capture is required for mobile attendance."
+                "A complete open-blink-open live capture is required for mobile attendance."
             )
         try:
             device_proof = await self._proofs.consume(
@@ -175,10 +175,10 @@ class SubmitBreakPunchUseCase(BaseUseCase[RecordBreakOutputDTO]):
         if (
             data.liveness_json is None
             or data.frame_images is None
-            or not 7 <= len(data.frame_images) <= 12
+            or len(data.frame_images) != 3
         ):
             raise PermissionDeniedError(
-                "A complete randomized live gesture and blink capture is required for mobile breaks."
+                "A complete open-blink-open live capture is required for mobile breaks."
             )
         device_proof = await self._proofs.consume(
             data.user_id, data.device_challenge_id, "BREAK", data.device_signature,

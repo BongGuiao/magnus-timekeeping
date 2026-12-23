@@ -78,7 +78,7 @@ class ClockPunchUseCaseTests(unittest.IsolatedAsyncioTestCase):
             user_id=uuid4(), image_bytes=b"face", clock_channel={"channel": "mobile"},
             enforce_geofence=True, is_native=True, device_challenge_id=uuid4(), device_signature="sig",
             latitude=14.5, longitude=121.0, gps_accuracy_meters=10,
-            liveness_json="{}", frame_images=[b"frame"] * 7,
+            liveness_json="{}", frame_images=[b"frame"] * 3,
         )
         values.update(changes)
         return SubmitClockPunchInput(**values)
@@ -126,7 +126,7 @@ class ClockPunchUseCaseTests(unittest.IsolatedAsyncioTestCase):
                 self.clock.execute.assert_not_awaited()
 
     async def test_mobile_attendance_rejects_missing_liveness_even_with_valid_device_proof(self):
-        with self.assertRaisesRegex(PermissionDeniedError, "randomized live gesture"):
+        with self.assertRaisesRegex(PermissionDeniedError, "open-blink-open"):
             await self.use_case(FakeProofs(proof())).execute(self.punch(
                 liveness_json=None, frame_images=None,
             ))
@@ -167,7 +167,7 @@ class BreakPunchUseCaseTests(unittest.IsolatedAsyncioTestCase):
         self.data = SubmitBreakPunchInput(
             user_id=uuid4(), break_type="meal_break_out_at", image_bytes=b"face",
             device_challenge_id=uuid4(), device_signature="sig", punch_metadata={"client_source": "native"},
-            liveness_json="{}", frame_images=[b"frame"] * 7,
+            liveness_json="{}", frame_images=[b"frame"] * 3,
         )
 
     def use_case(self, proofs):
@@ -205,7 +205,7 @@ class BreakPunchUseCaseTests(unittest.IsolatedAsyncioTestCase):
         self.record_break.execute.assert_not_awaited()
 
     async def test_mobile_break_rejects_missing_liveness(self):
-        with self.assertRaisesRegex(PermissionDeniedError, "randomized live gesture"):
+        with self.assertRaisesRegex(PermissionDeniedError, "open-blink-open"):
             await self.use_case(FakeProofs(proof())).execute(replace(
                 self.data, is_native=True, liveness_json=None, frame_images=None,
             ))
@@ -216,15 +216,12 @@ class DeviceChallengeTests(unittest.IsolatedAsyncioTestCase):
     def test_mobile_liveness_rejects_replay_and_accepts_live_state_changes(self):
         now = datetime.now(timezone.utc)
         message = challenge_message(
-            uuid4(), "nonce|2|450|LR", uuid4(), "CLOCK", now + timedelta(seconds=90),
+            uuid4(), "nonce|1|450|", uuid4(), "CLOCK", now + timedelta(seconds=90),
         )
         started = int(now.timestamp() * 1000)
-        frames = [f"frame-{index}".encode() for index in range(7)]
-        states = ("look_left", "look_right", "open", "closed", "open", "closed", "open")
-        timestamps = (
-            started, started + 20, started + 40, started + 80,
-            started + 120, started + 650, started + 700,
-        )
+        frames = [f"frame-{index}".encode() for index in range(3)]
+        states = ("open", "closed", "open")
+        timestamps = (started, started + 450, started + 650)
         evidence = json.dumps({
             "frames": [
                 {
@@ -234,13 +231,11 @@ class DeviceChallengeTests(unittest.IsolatedAsyncioTestCase):
                 }
                 for frame, state, captured_at in zip(frames, states, timestamps)
             ],
-            "required_blinks": 2,
+            "required_blinks": 1,
             "minimum_interval_ms": 450,
-            "required_gestures": ["look_left", "look_right"],
+            "required_gestures": [],
         })
         metrics = [
-            {"nose_position": 0.42, "eye_ratio": 0.28},
-            {"nose_position": 0.68, "eye_ratio": 0.28},
             {"nose_position": 0.55, "eye_ratio": 0.28},
             {"nose_position": 0.55, "eye_ratio": 0.18},
             {"nose_position": 0.55, "eye_ratio": 0.28},
@@ -254,12 +249,6 @@ class DeviceChallengeTests(unittest.IsolatedAsyncioTestCase):
             validate_liveness_evidence(message, evidence, frames, now)
         with self.assertRaisesRegex(ValueError, "modified or reused"):
             validate_liveness_evidence(message, evidence, [*frames[:-1], b"replayed"], now)
-        missing_gesture = [{**item, "nose_position": 0.55} for item in metrics]
-        with patch(
-            "app.filemaintenance.devices.application.device_proof.extract_liveness_metrics",
-            side_effect=missing_gesture,
-        ), self.assertRaisesRegex(ValueError, "head movement"):
-            validate_liveness_evidence(message, evidence, frames, now)
 
     async def test_employees_can_only_request_challenges_for_themselves_but_admins_for_anyone(self):
         me, someone_else = uuid4(), uuid4()
@@ -291,8 +280,8 @@ class DeviceChallengeTests(unittest.IsolatedAsyncioTestCase):
     async def test_router_returns_the_issued_challenge_for_admins_flag(self):
         challenge = {
             "challenge_id": str(uuid4()), "message": "sign", "expires_at": "soon",
-            "required_blinks": 2, "minimum_interval_ms": 450,
-            "required_gestures": ["look_left", "look_right"],
+            "required_blinks": 1, "minimum_interval_ms": 450,
+            "required_gestures": [],
         }
         use_case = MagicMock(execute=AsyncMock(return_value=challenge))
         actor = uuid4()
@@ -315,7 +304,7 @@ class ClockRouterTests(unittest.IsolatedAsyncioTestCase):
 
     async def call_clock(self, use_case, upload, policy=None, **changes):
         values = dict(
-            frames=[upload] * 7, user_id=uuid4(), clock_out_confirmed=True, latitude=14.5, longitude=121.0,
+            frames=[upload] * 3, user_id=uuid4(), clock_out_confirmed=True, latitude=14.5, longitude=121.0,
             gps_accuracy_meters=10, device_challenge_id=uuid4(), device_signature="s" * 86,
             liveness="{}",
             policy=policy or AttendanceClockPolicy("mobile", True, "10.0.0.1", is_native=True), use_case=use_case,
@@ -357,7 +346,7 @@ class ClockRouterTests(unittest.IsolatedAsyncioTestCase):
         )))
         policy = AttendanceClockPolicy("mobile", True, None, is_native=True)
         response = await clock_break_attendance(
-            break_type="meal_break_out_at", user_id=uuid4(), frames=[self.upload(b"face")] * 7,
+            break_type="meal_break_out_at", user_id=uuid4(), frames=[self.upload(b"face")] * 3,
             device_challenge_id=uuid4(), device_signature="s" * 86, latitude=14.5, longitude=121.0,
             gps_accuracy_meters=10, policy=policy, use_case=use_case, liveness="{}",
         )
@@ -398,7 +387,7 @@ class ClockRouterTests(unittest.IsolatedAsyncioTestCase):
         use_case = MagicMock(execute=AsyncMock())
         with self.assertRaises(HTTPException) as error:
             await clock_break_attendance(
-                break_type="meal_break_out_at", user_id=uuid4(), frames=[self.upload(b"face")] * 7,
+                break_type="meal_break_out_at", user_id=uuid4(), frames=[self.upload(b"face")] * 3,
                 device_challenge_id=uuid4(), device_signature="s" * 86, policy=policy, use_case=use_case,
                 liveness="{}",
             )
