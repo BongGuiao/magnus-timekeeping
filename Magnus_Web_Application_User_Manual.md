@@ -120,7 +120,7 @@ This page is read-only. It does not approve, edit or delete applications, and it
 
 ### 2.2 Record attendance at a shared kiosk
 
-1. At an approved kiosk provided by the organization, open the kiosk address. Enter your employee number, select Time In or Time Out, and follow the live face-verification prompts. Each attempt issues a new randomized head-turn and multiple-blink challenge; a single still image or ordinary blinking video is not sufficient.
+1. At an approved kiosk provided by the organization, open the kiosk address. Enter your employee number, select Time In or Time Out, and follow the face-verification prompts.
 
 2. Use available break actions for break out and break in. Read any confirmation, including an early time-out warning, and verify that the punch was recorded.
 
@@ -312,7 +312,7 @@ Complete the following in a test or controlled environment before the first live
 
 5. On the station select Check approval, allow the camera and test identification and a punch using an authorized test employee. The pairing code expires after 15 minutes and can be renewed on the station.
 
-Kiosk use requires an active employee and account, an effective assignment to the kiosk’s company and location, and successful face verification against a server-issued live challenge. The capture is rejected if the required head turn, blink sequence, frame timing, or signed evidence is missing or altered. Handle biometric data and kiosk access according to organizational policy.
+Kiosk use requires an active employee and account, an effective assignment to the kiosk’s company and location, and successful face verification. Handle biometric data and kiosk access according to organizational policy.
 
 ### 6.1 Registered mobile devices
 

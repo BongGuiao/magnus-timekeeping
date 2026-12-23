@@ -27,6 +27,7 @@ from app.core.generics.mapper import ResponseEnvelope
 
 router = APIRouter()
 MAX_FACE_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_CAPTURE_FRAMES = 8
 
 
 class ClockPolicySchema(BaseModel):
@@ -87,6 +88,17 @@ async def _read_face_image(file: UploadFile) -> bytes:
     return image_bytes
 
 
+async def _read_punch_images(
+    file: UploadFile | None, frames: list[UploadFile], liveness: str | None,
+) -> list[bytes]:
+    """App 1.0.4 and older send one photo as `file`; newer versions send signed `frames`."""
+    if frames and liveness is not None and len(frames) <= MAX_CAPTURE_FRAMES:
+        return [await _read_face_image(frame) for frame in frames]
+    if file is not None and not frames and liveness is None:
+        return [await _read_face_image(file)]
+    raise HTTPException(422, "The face capture is incomplete. Please try again.")
+
+
 def _require_native_attendance_client(policy: AttendanceClockPolicy) -> None:
     if not policy.is_native:
         raise HTTPException(
@@ -114,7 +126,8 @@ async def get_clock_policy(policy: AttendanceClockPolicy = Depends(resolve_atten
 )
 @log_rejected_punches("CLOCK")
 async def clock_attendance(
-    frames: list[UploadFile] = File(...),
+    file: UploadFile | None = File(default=None),
+    frames: list[UploadFile] = File(default=[]),
     user_id: UUID = Form(...),
     clock_out_confirmed: bool = Form(default=False),
     latitude: float | None = Form(default=None, ge=-90, le=90),
@@ -122,15 +135,13 @@ async def clock_attendance(
     gps_accuracy_meters: float | None = Form(default=None, gt=0),
     device_challenge_id: UUID | None = Form(default=None),
     device_signature: str | None = Form(default=None, min_length=86, max_length=86),
-    liveness: str = Form(..., max_length=5000),
+    liveness: str | None = Form(default=None, max_length=5000),
     policy: AttendanceClockPolicy = Depends(resolve_attendance_clock_policy),
     use_case: SubmitClockPunchUseCase = Depends(get_submit_clock_punch_use_case),
 ):
     """Records attendance after matching the captured face to the selected employee."""
     _require_native_attendance_client(policy)
-    if len(frames) != 3:
-        raise HTTPException(422, "A complete mobile liveness frame sequence is required.")
-    frame_images = [await _read_face_image(frame) for frame in frames]
+    frame_images = await _read_punch_images(file, frames, liveness)
     with http_errors():
         result = await use_case.execute(
             SubmitClockPunchInput(
@@ -179,10 +190,11 @@ async def clock_attendance(
 async def clock_break_attendance(
     break_type: str = Form(...),
     user_id: UUID = Form(...),
-    frames: list[UploadFile] = File(...),
+    file: UploadFile | None = File(default=None),
+    frames: list[UploadFile] = File(default=[]),
     device_challenge_id: UUID = Form(...),
     device_signature: str = Form(..., min_length=86, max_length=86),
-    liveness: str = Form(..., max_length=5000),
+    liveness: str | None = Form(default=None, max_length=5000),
     latitude: float | None = Form(default=None, ge=-90, le=90),
     longitude: float | None = Form(default=None, ge=-180, le=180),
     gps_accuracy_meters: float | None = Form(default=None, gt=0),
@@ -191,9 +203,7 @@ async def clock_break_attendance(
 ):
     """Records a break after matching the captured face to the selected employee."""
     _require_native_attendance_client(policy)
-    if len(frames) != 3:
-        raise HTTPException(422, "A complete mobile liveness frame sequence is required.")
-    frame_images = [await _read_face_image(frame) for frame in frames]
+    frame_images = await _read_punch_images(file, frames, liveness)
     with http_errors():
         result = await use_case.execute(
             SubmitBreakPunchInput(

@@ -1,14 +1,17 @@
+import base64
 import threading
 import unittest
 import hashlib
 import json
-from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
-from fastapi import HTTPException
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+from fastapi import FastAPI, HTTPException
 
 from app.attendance.application.punch_use_cases import (
     IssueDeviceChallengeInput,
@@ -19,12 +22,14 @@ from app.attendance.application.punch_use_cases import (
     SubmitClockPunchUseCase,
 )
 from app.attendance.domain.exceptions import PermissionDeniedError
-from app.attendance.infrastructure.clock_policy import AttendanceClockPolicy
+from app.attendance.infrastructure.clock_policy import AttendanceClockPolicy, resolve_attendance_clock_policy
 from app.attendance.infrastructure.clock_router import (
     MAX_FACE_IMAGE_BYTES,
     clock_attendance,
     clock_break_attendance,
+    router,
 )
+from app.attendance.infrastructure.dependencies import get_submit_clock_punch_use_case
 from app.attendance.infrastructure.device_challenge_router import (
     DeviceChallengeRequest,
     create_device_challenge,
@@ -32,7 +37,7 @@ from app.attendance.infrastructure.device_challenge_router import (
 from app.attendance.infrastructure.punch_exceptions import log_rejected_punches
 from app.core.database import init_db_models
 from app.filemaintenance.devices.application.device_proof import (
-    challenge_message, validate_liveness_evidence,
+    consume_device_challenge, issue_device_challenge,
 )
 
 # Rejected punches instantiate mapped models; register them all first, as the app does at startup.
@@ -125,13 +130,6 @@ class ClockPunchUseCaseTests(unittest.IsolatedAsyncioTestCase):
                     await self.use_case(proofs).execute(self.punch(**changes))
                 self.clock.execute.assert_not_awaited()
 
-    async def test_mobile_attendance_rejects_missing_liveness_even_with_valid_device_proof(self):
-        with self.assertRaisesRegex(PermissionDeniedError, "open-blink-open"):
-            await self.use_case(FakeProofs(proof())).execute(self.punch(
-                liveness_json=None, frame_images=None,
-            ))
-        self.clock.execute.assert_not_awaited()
-
     async def test_the_callers_channel_metadata_is_never_mutated(self):
         channel = {"channel": "mobile"}
         await self.dto(FakeProofs(proof()), clock_channel=channel)
@@ -204,53 +202,58 @@ class BreakPunchUseCaseTests(unittest.IsolatedAsyncioTestCase):
             await self.use_case(FakeProofs(proof("WEB"))).execute(data)
         self.record_break.execute.assert_not_awaited()
 
-    async def test_mobile_break_rejects_missing_liveness(self):
-        with self.assertRaisesRegex(PermissionDeniedError, "open-blink-open"):
-            await self.use_case(FakeProofs(proof())).execute(replace(
-                self.data, is_native=True, liveness_json=None, frame_images=None,
-            ))
-        self.record_break.execute.assert_not_awaited()
-
 
 class DeviceChallengeTests(unittest.IsolatedAsyncioTestCase):
-    def test_mobile_liveness_rejects_replay_and_accepts_live_state_changes(self):
-        now = datetime.now(timezone.utc)
-        message = challenge_message(
-            uuid4(), "nonce|1|450|", uuid4(), "CLOCK", now + timedelta(seconds=90),
-        )
-        # The phone clock is ten minutes slow; that must not block a punch.
-        started = int((now - timedelta(minutes=10)).timestamp() * 1000)
-        frames = [f"frame-{index}".encode() for index in range(3)]
-        states = ("open", "closed", "open")
-        timestamps = (started, started + 450, started + 650)
-        evidence = json.dumps({
-            "frames": [
-                {
-                    "hash": hashlib.sha256(frame).hexdigest(),
-                    "state": state,
-                    "captured_at": captured_at,
-                }
-                for frame, state, captured_at in zip(frames, states, timestamps)
-            ],
-            "required_blinks": 1,
-            "minimum_interval_ms": 450,
-            "required_gestures": [],
-        })
-        def validate(*ratios):
-            with patch(
-                "app.filemaintenance.devices.application.device_proof.extract_liveness_metrics",
-                side_effect=[{"nose_position": 0.55, "eye_ratio": ratio} for ratio in ratios],
-            ):
-                validate_liveness_evidence(message, evidence, frames)
+    async def test_every_released_app_payload_is_accepted_without_judging_the_blink(self):
+        key = ec.generate_private_key(ec.SECP256R1())
+        numbers = key.public_key().public_numbers()
+        encode = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+        jwk = {"kty": "EC", "crv": "P-256", "x": encode(numbers.x.to_bytes(32, "big")),
+               "y": encode(numbers.y.to_bytes(32, "big"))}
+        employee_id, user_id = uuid4(), uuid4()
+        user = SimpleNamespace(employee_id=employee_id, is_active=True, account_status="ACTIVE")
+        device = SimpleNamespace(id=uuid4(), employee_id=employee_id, device_uuid="device-1", platform="ANDROID")
 
-        validate(0.28, 0.18, 0.28)
-        # Naturally narrow eyes are below any workable fixed "open" threshold.
-        validate(0.20, 0.14, 0.19)
-        for ratios in ((0.28, 0.28, 0.28), (0.20, 0.19, 0.20), (0.28, 0.18, 0.18)):
-            with self.subTest(ratios=ratios), self.assertRaisesRegex(ValueError, "blink was not detected"):
-                validate(*ratios)
-        with self.assertRaisesRegex(ValueError, "modified or reused"):
-            validate_liveness_evidence(message, evidence, [*frames[:-1], b"replayed"])
+        def sign(message):
+            r, s = decode_dss_signature(key.sign(message.encode(), ec.ECDSA(hashes.SHA256())))
+            return encode(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+        async def punch(states, received=None):
+            session = MagicMock(
+                execute=AsyncMock(return_value=MagicMock(
+                    first=lambda: (device, SimpleNamespace(public_key_jwk=jwk)))),
+                scalar=AsyncMock(return_value=user), get=AsyncMock(return_value=user),
+            )
+            uow = MagicMock(session=session)
+            uow.__aenter__ = AsyncMock(return_value=uow)
+            uow.__aexit__ = AsyncMock(return_value=False)
+            issued = await issue_device_challenge(uow, user_id, "device-1", "CLOCK")
+            self.assertEqual(issued["required_blinks"], 1)
+            challenge = session.add.call_args.args[0]
+            challenge.consumed_at = None
+            session.scalar.return_value = challenge
+            if states is None:
+                return await consume_device_challenge(
+                    uow, user_id, challenge.id, "CLOCK", sign(issued["message"]))
+            frames = [f"photo-{index}".encode() for index in range(len(states))]
+            evidence = json.dumps({"frames": [
+                {"hash": hashlib.sha256(frame).hexdigest(), "state": state, "captured_at": index}
+                for index, (frame, state) in enumerate(zip(frames, states))
+            ], "required_blinks": 1})
+            return await consume_device_challenge(
+                uow, user_id, challenge.id, "CLOCK", sign(f"{issued['message']}\n{evidence}"),
+                liveness_json=evidence, frame_images=received or frames,
+            )
+
+        for version, states in (
+            ("1.0.4", None),
+            ("1.0.7", (None, "open", "closed", "open")),
+            ("1.0.9", ("open", "closed", "open")),
+        ):
+            with self.subTest(version=version):
+                self.assertEqual((await punch(states))["device_uuid"], "device-1")
+        with self.assertRaisesRegex(ValueError, "do not match"):
+            await punch(("open", "closed", "open"), received=[b"a", b"b", b"swapped"])
 
     async def test_employees_can_only_request_challenges_for_themselves_but_admins_for_anyone(self):
         me, someone_else = uuid4(), uuid4()
@@ -306,7 +309,7 @@ class ClockRouterTests(unittest.IsolatedAsyncioTestCase):
 
     async def call_clock(self, use_case, upload, policy=None, **changes):
         values = dict(
-            frames=[upload] * 3, user_id=uuid4(), clock_out_confirmed=True, latitude=14.5, longitude=121.0,
+            file=None, frames=[upload] * 3, user_id=uuid4(), clock_out_confirmed=True, latitude=14.5, longitude=121.0,
             gps_accuracy_meters=10, device_challenge_id=uuid4(), device_signature="s" * 86,
             liveness="{}",
             policy=policy or AttendanceClockPolicy("mobile", True, "10.0.0.1", is_native=True), use_case=use_case,
@@ -333,6 +336,53 @@ class ClockRouterTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((response.data.employee_name, response.data.late_minutes), ("Ana", 1))
 
+    async def test_single_photo_from_older_apps_is_accepted_and_incomplete_uploads_are_not(self):
+        use_case = MagicMock(execute=AsyncMock(return_value=self.result()))
+        await self.call_clock(use_case, None, file=self.upload(b"old app"), frames=[], liveness=None)
+        self.assertEqual(use_case.execute.await_args.args[0].image_bytes, b"old app")
+        self.assertIsNone(use_case.execute.await_args.args[0].liveness_json)
+        for changes in (
+            {"file": None, "frames": [], "liveness": None},
+            {"file": None, "liveness": None},
+            {"file": None, "frames": [self.upload(b"face")] * 9},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(HTTPException) as error:
+                await self.call_clock(use_case, self.upload(b"face"), **changes)
+            self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(use_case.execute.await_count, 1)
+
+    async def test_multipart_uploads_from_old_and_new_apps_reach_the_use_case(self):
+        # FastAPI only parses repeated files into a non-optional list, so exercise real form parsing.
+        use_case = MagicMock(execute=AsyncMock(return_value=self.result()))
+        app = FastAPI()
+        app.include_router(router)
+        app.dependency_overrides[resolve_attendance_clock_policy] = lambda: AttendanceClockPolicy(
+            "mobile", True, "10.0.0.1", is_native=True)
+        app.dependency_overrides[get_submit_clock_punch_use_case] = lambda: use_case
+        fields = {"user_id": uuid4(), "device_challenge_id": uuid4(), "device_signature": "s" * 86}
+        for extra, files, expected in (
+            ({}, [("file", b"old")], [b"old"]),
+            ({"liveness": "{}"}, [("frames", b"1"), ("frames", b"2"), ("frames", b"3")], [b"1", b"2", b"3"]),
+        ):
+            with self.subTest(files=files):
+                body = b"".join(
+                    f'--X\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+                    for name, value in {**fields, **extra}.items()
+                ) + b"".join(
+                    f'--X\r\nContent-Disposition: form-data; name="{name}"; filename="a.jpg"\r\n\r\n'.encode()
+                    + content + b"\r\n" for name, content in files
+                ) + b"--X--\r\n"
+                sent = []
+                await app({
+                    "type": "http", "method": "POST", "path": "/clock", "raw_path": b"/clock",
+                    "query_string": b"", "root_path": "", "scheme": "http", "http_version": "1.1",
+                    "server": ("test", 80), "client": ("test", 1),
+                    "headers": [(b"content-type", b"multipart/form-data; boundary=X")],
+                }, AsyncMock(return_value={"type": "http.request", "body": body, "more_body": False}),
+                    AsyncMock(side_effect=sent.append))
+                self.assertEqual(sent[0]["status"], 201)
+                self.assertEqual(use_case.execute.await_args.args[0].frame_images, expected)
+
     async def test_empty_and_oversized_face_images_are_rejected_before_the_use_case_runs(self):
         use_case = MagicMock(execute=AsyncMock())
         for content, status_code in ((b"", 400), (b"x" * (MAX_FACE_IMAGE_BYTES + 1), 413)):
@@ -348,7 +398,7 @@ class ClockRouterTests(unittest.IsolatedAsyncioTestCase):
         )))
         policy = AttendanceClockPolicy("mobile", True, None, is_native=True)
         response = await clock_break_attendance(
-            break_type="meal_break_out_at", user_id=uuid4(), frames=[self.upload(b"face")] * 3,
+            break_type="meal_break_out_at", user_id=uuid4(), file=None, frames=[self.upload(b"face")] * 3,
             device_challenge_id=uuid4(), device_signature="s" * 86, latitude=14.5, longitude=121.0,
             gps_accuracy_meters=10, policy=policy, use_case=use_case, liveness="{}",
         )
@@ -389,7 +439,7 @@ class ClockRouterTests(unittest.IsolatedAsyncioTestCase):
         use_case = MagicMock(execute=AsyncMock())
         with self.assertRaises(HTTPException) as error:
             await clock_break_attendance(
-                break_type="meal_break_out_at", user_id=uuid4(), frames=[self.upload(b"face")] * 3,
+                break_type="meal_break_out_at", user_id=uuid4(), file=None, frames=[self.upload(b"face")] * 3,
                 device_challenge_id=uuid4(), device_signature="s" * 86, policy=policy, use_case=use_case,
                 liveness="{}",
             )

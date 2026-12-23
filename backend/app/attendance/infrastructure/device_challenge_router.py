@@ -27,9 +27,9 @@ class DeviceChallengeResponse(BaseModel):
     challenge_id: UUID
     message: str
     expires_at: str
-    required_blinks: int = 2
+    required_blinks: int = 1
     minimum_interval_ms: int = 450
-    required_gestures: list[str] = Field(max_length=0)
+    required_gestures: list[str] = Field(default_factory=list)
 
 
 @router.post(

@@ -314,15 +314,6 @@ class SqlAlchemyOfflineAttendanceGateway:
                 event.status, event.reason = "REJECTED", str(error)
                 event.encrypted_photo = None
                 return event_result(event)
-            if "mobile_liveness_frames" not in permit.snapshot:
-                event.status = "NEEDS_REVIEW"
-                event.reason = (
-                    "Offline multi-frame liveness verification is unavailable. "
-                    "HR photo review is required."
-                )
-                logger.warning("Offline event %s requires liveness review: %s", event.id, event.reason)
-                await session.flush()
-                return event_result(event)
             try:
                 async with session.begin_nested():
                     await self._apply(session, user, device, permit, event, image)

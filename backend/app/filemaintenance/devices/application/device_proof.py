@@ -14,7 +14,6 @@ from sqlalchemy import delete, select
 
 from app.auth.infrastructure.db_model import UserModel
 from app.core.generics.uow import GenUnitOfWork
-from app.core.face_recognition_service import extract_liveness_metrics
 from app.filemaintenance.devices.infrastructure.db_model import (
     DeviceChallengeModel,
     DeviceCredentialModel,
@@ -23,96 +22,21 @@ from app.filemaintenance.devices.infrastructure.db_model import (
 
 ChallengeAction = Literal["CLOCK", "BREAK"]
 CHALLENGE_LIFETIME = timedelta(seconds=90)
-LIVENESS_BLINKS = (1,)
-CLOSED_EYE_MAX_RATIO = 0.85
-LIVENESS_INTERVALS_MS = (450, 550, 650, 750)
-LIVENESS_GESTURES = ("look_left", "look_right")
-LIVENESS_GESTURE_COUNTS = (0,)
+# Every released app version reads these fields; one blink is prompted on the phone.
+MOBILE_CAPTURE = {"required_blinks": 1, "minimum_interval_ms": 450, "required_gestures": []}
 
 
-def challenge_liveness(message: str) -> tuple[int, int, list[str]]:
-    values: dict[str, str] = {}
-    for line in message.splitlines():
-        key, separator, value = line.partition("=")
-        if separator and key in ("LIVENESS_BLINKS", "LIVENESS_INTERVAL_MS", "LIVENESS_GESTURES"):
-            values[key] = value
-    if set(values) != {"LIVENESS_BLINKS", "LIVENESS_INTERVAL_MS", "LIVENESS_GESTURES"}:
-        raise ValueError("Mobile liveness challenge is missing required actions.")
+def validate_capture_evidence(evidence_json: str, frames: list[bytes]) -> None:
+    """Checks that the photos received are the ones the device signed.
+
+    Blinks are deliberately not judged here: still photos cannot reliably catch one.
+    """
     try:
-        gestures = [
-            "look_left" if value == "L" else "look_right"
-            for value in values["LIVENESS_GESTURES"]
-            if value in ("L", "R")
-        ]
-        if len(gestures) != len(values["LIVENESS_GESTURES"]) or len(gestures) not in LIVENESS_GESTURE_COUNTS:
-            raise ValueError
-        return (
-            int(values["LIVENESS_BLINKS"]),
-            int(values["LIVENESS_INTERVAL_MS"]),
-            gestures,
-        )
-    except ValueError as error:
-        raise ValueError("Mobile liveness challenge is invalid.") from error
-
-
-def validate_liveness_evidence(message: str, evidence_json: str, frames: list[bytes]) -> None:
-    required_blinks, interval_ms, gestures = challenge_liveness(message)
-    try:
-        evidence = json.loads(evidence_json)
-    except (TypeError, json.JSONDecodeError) as error:
-        raise ValueError("Mobile liveness evidence is invalid.") from error
-    if not isinstance(evidence, dict) or set(evidence) != {
-        "frames", "required_blinks", "minimum_interval_ms", "required_gestures",
-    }:
-        raise ValueError("Mobile liveness evidence has an invalid shape.")
-    records = evidence["frames"]
-    if (
-        evidence["required_blinks"] != required_blinks
-        or evidence["minimum_interval_ms"] != interval_ms
-        or evidence["required_gestures"] != gestures
-        or not isinstance(records, list)
-        or len(records) != len(frames)
-        or len(records) != len(gestures) + 1 + required_blinks * 2
-    ):
-        raise ValueError("Mobile liveness evidence does not match the issued challenge.")
-    expected = [*gestures, "open"]
-    for _ in range(required_blinks):
-        expected.extend(("closed", "open"))
-    if [record.get("state") for record in records] != expected:
-        raise ValueError("Mobile liveness frame sequence is invalid.")
-    hashes = [hashlib.sha256(frame).hexdigest() for frame in frames]
-    if [record.get("hash") for record in records] != hashes or len(set(hashes)) != len(hashes):
-        raise ValueError("Mobile liveness frames were modified or reused.")
-    timestamps = [record.get("captured_at") for record in records]
-    if (
-        any(not isinstance(value, int) for value in timestamps)
-        or timestamps != sorted(timestamps)
-        or len(set(timestamps)) != len(timestamps)
-        or timestamps[-1] - timestamps[0] > 20_000
-    ):
-        raise ValueError("Mobile liveness frame timing is invalid.")
-    # Phone clocks can be wrong, so only relative timing is checked here. Freshness is
-    # enforced by the single-use challenge and its server-side expiry.
-    closed_at = [
-        timestamps[len(gestures) + 1 + blink * 2]
-        for blink in range(required_blinks)
-    ]
-    if any(current - previous < interval_ms for previous, current in zip(closed_at, closed_at[1:])):
-        raise ValueError("Mobile blinks did not satisfy the issued challenge timing.")
-
-    metrics = [extract_liveness_metrics(frame) for frame in frames]
-    # Natural eye openness varies too much between people for one fixed threshold,
-    # so each closed frame is compared with the same person's open frames.
-    open_ratio = min(
-        metric["eye_ratio"] for metric, state in zip(metrics, expected) if state == "open"
-    )
-    if any(
-        metric["eye_ratio"] > open_ratio * CLOSED_EYE_MAX_RATIO
-        for metric, state in zip(metrics, expected) if state == "closed"
-    ):
-        raise ValueError(
-            "A blink was not detected. Close your eyes for one second when asked, then open them."
-        )
+        photo_hashes = [record["hash"] for record in json.loads(evidence_json)["frames"]]
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("The face capture is incomplete. Please try again.") from error
+    if not frames or photo_hashes != [hashlib.sha256(frame).hexdigest() for frame in frames]:
+        raise ValueError("The face photos do not match the signed capture. Please try again.")
 
 
 def _decode_base64url(value: str) -> bytes:
@@ -266,19 +190,7 @@ def challenge_message(
     expires_at: datetime,
 ) -> str:
     expires_epoch = int(expires_at.timestamp())
-    token, separator, suffix = nonce.partition("|")
-    liveness = ""
-    if separator:
-        blinks, interval, gestures = suffix.split("|")
-        liveness = (
-            f"\nLIVENESS_BLINKS={blinks}"
-            f"\nLIVENESS_INTERVAL_MS={interval}"
-            f"\nLIVENESS_GESTURES={gestures}"
-        )
-    return (
-        f"magnus-attendance-device-v1\n{challenge_id}\n{token}\n{user_id}\n{action}"
-        f"\n{expires_epoch}{liveness}"
-    )
+    return f"magnus-attendance-device-v1\n{challenge_id}\n{nonce}\n{user_id}\n{action}\n{expires_epoch}"
 
 
 async def issue_device_challenge(
@@ -326,22 +238,7 @@ async def issue_device_challenge(
 
         device, _credential = row
         challenge_id = uuid4()
-        gestures = "".join(
-            "L" if secrets.choice(LIVENESS_GESTURES) == "look_left" else "R"
-            for _ in range(secrets.choice(LIVENESS_GESTURE_COUNTS))
-        )
-        liveness = {
-            "required_blinks": secrets.choice(LIVENESS_BLINKS),
-            "minimum_interval_ms": secrets.choice(LIVENESS_INTERVALS_MS),
-            "required_gestures": [
-                "look_left" if value == "L" else "look_right" for value in gestures
-            ],
-        }
-        nonce = (
-            f"{secrets.token_urlsafe(24)}|{liveness['required_blinks']}"
-            f"|{liveness['minimum_interval_ms']}"
-            f"|{gestures}"
-        )
+        nonce = secrets.token_urlsafe(32)
         expires_at = datetime.now(timezone.utc) + CHALLENGE_LIFETIME
         session.add(
             DeviceChallengeModel(
@@ -359,7 +256,7 @@ async def issue_device_challenge(
         "challenge_id": str(challenge_id),
         "message": message,
         "expires_at": expires_at.isoformat(),
-        **liveness,
+        **MOBILE_CAPTURE,
     }
 
 
@@ -429,7 +326,7 @@ async def consume_device_challenge(
             challenge.expires_at,
         )
         if liveness_json is not None:
-            validate_liveness_evidence(message_text, liveness_json, frame_images or [])
+            validate_capture_evidence(liveness_json, frame_images or [])
             signed_message = f"{message_text}\n{liveness_json}".encode("utf-8")
         else:
             signed_message = message_text.encode("utf-8")

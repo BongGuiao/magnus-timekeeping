@@ -2,13 +2,11 @@ import hashlib
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Literal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from cryptography.exceptions import InvalidKey, InvalidSignature
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,25 +21,6 @@ from app.filemaintenance.employees.infrastructure.db_model import (
 from app.filemaintenance.location.infrastructure.db_model import Location
 
 logger = logging.getLogger(__name__)
-KIOSK_PUNCH_PURPOSES = ("CLOCK", "BREAK")
-MAX_LIVENESS_FRAMES = 8
-
-
-class KioskLivenessFrame(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
-
-    hash: str = Field(pattern=r"^[a-f0-9]{64}$")
-    state: Literal["open", "closed", "look_left", "look_right"]
-    captured_at: int = Field(gt=0)
-
-
-class KioskLivenessEvidence(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
-
-    frames: list[KioskLivenessFrame] = Field(min_length=6, max_length=MAX_LIVENESS_FRAMES)
-    required_blinks: int = Field(ge=2, le=3)
-    minimum_interval_ms: int = Field(ge=450, le=750)
-    required_gesture: Literal["look_left", "look_right"]
 
 
 def payload_hash(payload: str) -> str:
@@ -50,34 +29,6 @@ def payload_hash(payload: str) -> str:
 
 def clock_payload(user_id: UUID, action: str, image: bytes) -> str:
     return f"{user_id}\n{action}\n{hashlib.sha256(image).hexdigest()}"
-
-
-def kiosk_punch_payload(user_id: UUID, action: str) -> str:
-    return f"{user_id}\n{action}"
-
-
-def signed_punch_payload(challenge_message: str, evidence_json: str) -> str:
-    return f"{challenge_message}\n{evidence_json}"
-
-
-def liveness_parameters(message: str) -> tuple[int, int, str]:
-    parameters: dict[str, int | str] = {}
-    for line in message.splitlines():
-        key, separator, value = line.partition("=")
-        if separator and key == "LIVENESS_GESTURE":
-            parameters[key] = value
-        elif separator and key in ("LIVENESS_BLINKS", "LIVENESS_INTERVAL_MS"):
-            try:
-                parameters[key] = int(value)
-            except ValueError as error:
-                raise HTTPException(403, "Invalid kiosk liveness challenge.") from error
-    if set(parameters) != {"LIVENESS_BLINKS", "LIVENESS_INTERVAL_MS", "LIVENESS_GESTURE"}:
-        raise HTTPException(403, "Kiosk liveness challenge is missing required actions.")
-    return (
-        int(parameters["LIVENESS_BLINKS"]),
-        int(parameters["LIVENESS_INTERVAL_MS"]),
-        str(parameters["LIVENESS_GESTURE"]),
-    )
 
 
 def validate_challenge(challenge: KioskChallengeModel, purpose: str, payload: str, now: datetime) -> None:
@@ -216,45 +167,17 @@ class KioskService:
                 raise HTTPException(429, "Too many outstanding kiosk requests. Please wait 90 seconds.")
             challenge_id = uuid4()
             expires = now + timedelta(seconds=90)
-            liveness: dict[str, int | str] | None = None
-            if purpose in KIOSK_PUNCH_PURPOSES:
-                liveness = {
-                    "required_blinks": secrets.choice((2, 3)),
-                    "minimum_interval_ms": secrets.choice((450, 550, 650, 750)),
-                    "required_gesture": secrets.choice(("look_left", "look_right")),
-                }
             message = (
                 f"magnus-kiosk-v1\n{challenge_id}\n{device_id}\n{purpose}\n{digest}\n"
                 f"{int(expires.timestamp())}\n{secrets.token_urlsafe(24)}"
             )
-            if liveness is not None:
-                message += (
-                    f"\nLIVENESS_BLINKS={liveness['required_blinks']}"
-                    f"\nLIVENESS_INTERVAL_MS={liveness['minimum_interval_ms']}"
-                    f"\nLIVENESS_GESTURE={liveness['required_gesture']}"
-                )
             session.add(KioskChallengeModel(
                 id=challenge_id, device_id=device_id, purpose=purpose, payload_hash=digest,
                 message=message, expires_at=expires,
             ))
-            return {"challenge_id": str(challenge_id), "message": message, **(liveness or {})}
+            return {"challenge_id": str(challenge_id), "message": message}
 
     async def authorize(self, challenge_id: UUID, signature: str, purpose: str, payload: str) -> KioskDeviceModel:
-        return await self._authorize(challenge_id, signature, purpose, payload)
-
-    async def authorize_punch(
-        self, challenge_id: UUID, signature: str, purpose: str, payload: str,
-        evidence_json: str, frame_images: list[bytes],
-    ) -> KioskDeviceModel:
-        return await self._authorize(
-            challenge_id, signature, purpose, payload,
-            evidence_json=evidence_json, frame_images=frame_images,
-        )
-
-    async def _authorize(
-        self, challenge_id: UUID, signature: str, purpose: str, payload: str,
-        *, evidence_json: str | None = None, frame_images: list[bytes] | None = None,
-    ) -> KioskDeviceModel:
         now = datetime.now(timezone.utc)
         invalid_signature = False
         async with self.uow as uow:
@@ -275,12 +198,8 @@ class KioskService:
                 raise HTTPException(403, "Kiosk proof was not found.")
             now = datetime.now(timezone.utc)
             validate_challenge(challenge, purpose, payload, now)
-            signature_message = challenge.message
-            if evidence_json is not None:
-                self._validate_liveness(challenge, evidence_json, frame_images or [], now)
-                signature_message = signed_punch_payload(challenge.message, evidence_json)
             try:
-                verify_device_signature(device.public_key_jwk, signature_message.encode(), signature)
+                verify_device_signature(device.public_key_jwk, challenge.message.encode(), signature)
             except (InvalidKey, InvalidSignature, KeyError, TypeError, ValueError):
                 logger.warning("Rejected kiosk signature for device %s", device.id)
                 invalid_signature = True
@@ -294,45 +213,6 @@ class KioskService:
         if invalid_signature:
             raise HTTPException(403, "Invalid kiosk device signature.")
         return device
-
-    @staticmethod
-    def _validate_liveness(
-        challenge: KioskChallengeModel, evidence_json: str, frame_images: list[bytes], now: datetime,
-    ) -> None:
-        try:
-            evidence = KioskLivenessEvidence.model_validate_json(evidence_json)
-        except ValidationError as error:
-            raise HTTPException(422, "Invalid kiosk liveness evidence.") from error
-        required_blinks, minimum_interval_ms, required_gesture = liveness_parameters(challenge.message)
-        if (
-            evidence.required_blinks != required_blinks
-            or evidence.minimum_interval_ms != minimum_interval_ms
-            or evidence.required_gesture != required_gesture
-            or len(frame_images) != len(evidence.frames)
-        ):
-            raise HTTPException(403, "Kiosk liveness evidence does not match the issued challenge.")
-        if len(evidence.frames) != 2 + required_blinks * 2:
-            raise HTTPException(403, "The kiosk did not capture the full live blink sequence.")
-        expected_states = [required_gesture, "open"]
-        for _ in range(required_blinks):
-            expected_states.extend(("closed", "open"))
-        if [frame.state for frame in evidence.frames] != expected_states:
-            raise HTTPException(403, "The kiosk blink sequence is invalid.")
-        hashes = [hashlib.sha256(image).hexdigest() for image in frame_images]
-        if hashes != [frame.hash for frame in evidence.frames] or len(set(hashes)) != len(hashes):
-            raise HTTPException(403, "Kiosk liveness frames were modified or reused.")
-        captured_at = [frame.captured_at for frame in evidence.frames]
-        if captured_at != sorted(captured_at) or len(set(captured_at)) != len(captured_at):
-            raise HTTPException(403, "Kiosk liveness frame timing is invalid.")
-        if captured_at[-1] - captured_at[0] > 20_000:
-            raise HTTPException(403, "Kiosk liveness capture took too long.")
-        started_at_ms = int((challenge.expires_at - timedelta(seconds=90)).timestamp() * 1000)
-        now_ms = int(now.timestamp() * 1000)
-        if captured_at[0] < started_at_ms - 2_000 or captured_at[-1] > now_ms + 2_000:
-            raise HTTPException(403, "Kiosk liveness frames are stale or outside the issued challenge.")
-        closed_at = [captured_at[2 + blink * 2] for blink in range(required_blinks)]
-        if any(current - previous < minimum_interval_ms for previous, current in zip(closed_at, closed_at[1:])):
-            raise HTTPException(403, "Kiosk blinks did not satisfy the live challenge timing.")
 
     async def employee(
         self, device: KioskDeviceModel, *, code: str | None = None, user_id: UUID | None = None,

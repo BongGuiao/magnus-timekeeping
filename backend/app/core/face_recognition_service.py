@@ -83,43 +83,6 @@ def extract_face_encoding(image_bytes: bytes) -> list[float]:
     return encoding
 
 
-def extract_liveness_metrics(image_bytes: bytes) -> dict[str, float]:
-    with Image.open(io.BytesIO(image_bytes)) as source:
-        image = np.array(ImageOps.exif_transpose(source).convert("RGB"))
-    locations = face_recognition.face_locations(image)
-    if not locations:
-        raise ValueError("No face detected in the liveness capture.")
-    if len(locations) != 1:
-        raise ValueError("Only one face may be visible during liveness verification.")
-    landmarks = face_recognition.face_landmarks(image, locations)
-    if len(landmarks) != 1:
-        raise ValueError("Face landmarks could not be verified.")
-    left_eye = landmarks[0].get("left_eye")
-    right_eye = landmarks[0].get("right_eye")
-    nose = landmarks[0].get("nose_tip")
-    if not left_eye or not right_eye or not nose:
-        raise ValueError("Eye and head position could not be verified.")
-
-    def eye_ratio(points: list[tuple[int, int]]) -> float:
-        horizontal = hypot(points[3][0] - points[0][0], points[3][1] - points[0][1])
-        if horizontal <= 0:
-            raise ValueError("Eye landmarks are invalid.")
-        return (
-            hypot(points[1][0] - points[5][0], points[1][1] - points[5][1])
-            + hypot(points[2][0] - points[4][0], points[2][1] - points[4][1])
-        ) / (2 * horizontal)
-
-    top, right, bottom, left = locations[0]
-    width = right - left
-    if width <= 0:
-        raise ValueError("Face bounds are invalid.")
-    nose_x = sum(point[0] for point in nose) / len(nose)
-    return {
-        "eye_ratio": (eye_ratio(left_eye) + eye_ratio(right_eye)) / 2,
-        "nose_position": (nose_x - left) / width,
-    }
-
-
 def find_best_match(
     candidate_encoding: list[float],
     known_encodings: list[tuple[UUID, list[float]]],

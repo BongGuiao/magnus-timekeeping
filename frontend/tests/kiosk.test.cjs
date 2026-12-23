@@ -103,7 +103,7 @@ test('kiosk management uses a read-only employment company and appears last in S
     assert.match(nav, /'kiosk-devices': Monitor/)
 })
 
-test('kiosk API signs a server-issued live blink sequence and every captured frame', async () => {
+test('kiosk API uses an isolated client and signs employee, action and image fingerprint', async () => {
   const pair = await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])
   const requests = []
   let challengeRequest
@@ -112,21 +112,15 @@ test('kiosk API signs a server-issued live blink sequence and every captured fra
       requests.push(path)
       if (path === '/challenge') {
         challengeRequest = body
-        return { data: { data: {
-          challenge_id: 'challenge', message: 'signed kiosk challenge',
-          required_blinks: 2, minimum_interval_ms: 450, required_gesture: 'look_left',
-        } } }
+        return { data: { data: { challenge_id: 'challenge', message: 'signed kiosk challenge' } } }
       }
       assert.equal(path, '/clock')
       assert.equal(body.get('action'), 'clock_out')
       assert.equal(body.get('user_id'), 'synthetic-user')
       const signature = Buffer.from(body.get('signature'), 'base64url')
-      const evidence = body.get('liveness')
       assert.ok(await webcrypto.subtle.verify(
-        { name: 'ECDSA', hash: 'SHA-256' }, pair.publicKey, signature,
-        new TextEncoder().encode(`signed kiosk challenge\n${evidence}`),
+        { name: 'ECDSA', hash: 'SHA-256' }, pair.publicKey, signature, new TextEncoder().encode('signed kiosk challenge'),
       ))
-      assert.equal(body.getAll('frames').length, 6)
       return { data: { data: { action: 'clock_out' } } }
     },
   }
@@ -149,20 +143,11 @@ test('kiosk API signs a server-issued live blink sequence and every captured fra
       return require(name)
     },
   })
-  const files = Array.from({ length: 6 }, (_, index) =>
-    new File([`synthetic-image-${index}`], `face-${index}.jpg`, { type: 'image/jpeg' }))
-  const challenge = await exports.kioskAttendanceTransport.prepareLiveness('synthetic-user', 'clock_out')
-  const started = Date.now()
-  const states = ['look_left', 'open', 'closed', 'open', 'closed', 'open']
-  const liveness = {
-    challenge,
-    frames: files.map((file, index) => ({
-      file, state: states[index], captured_at: started + index * 600,
-    })),
-  }
-  const result = await exports.kioskAttendanceTransport.clock(files.at(-1), 'synthetic-user', true, liveness)
+  const file = new File(['synthetic-image'], 'face.jpg', { type: 'image/jpeg' })
+  const result = await exports.kioskAttendanceTransport.clock(file, 'synthetic-user', true)
   assert.equal(result.action, 'clock_out')
-  assert.equal(challengeRequest.payload_hash, createHash('sha256').update('synthetic-user\nclock_out').digest('hex'))
+  const imageHash = createHash('sha256').update('synthetic-image').digest('hex')
+  assert.equal(challengeRequest.payload_hash, createHash('sha256').update(`synthetic-user\nclock_out\n${imageHash}`).digest('hex'))
   assert.deepEqual(requests, ['/challenge', '/clock'])
 })
 

@@ -82,14 +82,6 @@ class SubmitClockPunchUseCase(BaseUseCase[ClockAttendanceOutputDTO]):
             raise PermissionDeniedError(
                 "Register this mobile device and get administrator approval before recording attendance."
             )
-        if (
-            data.liveness_json is None
-            or data.frame_images is None
-            or len(data.frame_images) != 3
-        ):
-            raise PermissionDeniedError(
-                "A complete open-blink-open live capture is required for mobile attendance."
-            )
         try:
             device_proof = await self._proofs.consume(
                 data.user_id, data.device_challenge_id, "CLOCK", data.device_signature,
@@ -172,14 +164,6 @@ class SubmitBreakPunchUseCase(BaseUseCase[RecordBreakOutputDTO]):
         self._audit = audit
 
     async def _execute(self, data: SubmitBreakPunchInput) -> RecordBreakOutputDTO:
-        if (
-            data.liveness_json is None
-            or data.frame_images is None
-            or len(data.frame_images) != 3
-        ):
-            raise PermissionDeniedError(
-                "A complete open-blink-open live capture is required for mobile breaks."
-            )
         device_proof = await self._proofs.consume(
             data.user_id, data.device_challenge_id, "BREAK", data.device_signature,
             liveness_json=data.liveness_json, frame_images=data.frame_images,
