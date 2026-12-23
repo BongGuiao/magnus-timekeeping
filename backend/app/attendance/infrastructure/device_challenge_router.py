@@ -29,7 +29,7 @@ class DeviceChallengeResponse(BaseModel):
     expires_at: str
     required_blinks: int = 2
     minimum_interval_ms: int = 450
-    required_gesture: str = "look_left"
+    required_gestures: list[str] = Field(min_length=2, max_length=3)
 
 
 @router.post(

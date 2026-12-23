@@ -122,13 +122,13 @@ async def clock_attendance(
     gps_accuracy_meters: float | None = Form(default=None, gt=0),
     device_challenge_id: UUID | None = Form(default=None),
     device_signature: str | None = Form(default=None, min_length=86, max_length=86),
-    liveness: str | None = Form(default=None, max_length=5000),
+    liveness: str = Form(..., max_length=5000),
     policy: AttendanceClockPolicy = Depends(resolve_attendance_clock_policy),
     use_case: SubmitClockPunchUseCase = Depends(get_submit_clock_punch_use_case),
 ):
     """Records attendance after matching the captured face to the selected employee."""
     _require_native_attendance_client(policy)
-    if not 6 <= len(frames) <= 8:
+    if not 7 <= len(frames) <= 12:
         raise HTTPException(422, "A complete mobile liveness frame sequence is required.")
     frame_images = [await _read_face_image(frame) for frame in frames]
     with http_errors():
@@ -191,7 +191,7 @@ async def clock_break_attendance(
 ):
     """Records a break after matching the captured face to the selected employee."""
     _require_native_attendance_client(policy)
-    if not 6 <= len(frames) <= 8:
+    if not 7 <= len(frames) <= 12:
         raise HTTPException(422, "A complete mobile liveness frame sequence is required.")
     frame_images = [await _read_face_image(frame) for frame in frames]
     with http_errors():

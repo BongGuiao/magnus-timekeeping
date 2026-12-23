@@ -26,47 +26,55 @@ CHALLENGE_LIFETIME = timedelta(seconds=90)
 LIVENESS_BLINKS = (2, 3)
 LIVENESS_INTERVALS_MS = (450, 550, 650, 750)
 LIVENESS_GESTURES = ("look_left", "look_right")
+LIVENESS_GESTURE_COUNTS = (2, 3)
 
 
-def challenge_liveness(message: str) -> tuple[int, int, str]:
+def challenge_liveness(message: str) -> tuple[int, int, list[str]]:
     values: dict[str, str] = {}
     for line in message.splitlines():
         key, separator, value = line.partition("=")
-        if separator and key in ("LIVENESS_BLINKS", "LIVENESS_INTERVAL_MS", "LIVENESS_GESTURE"):
+        if separator and key in ("LIVENESS_BLINKS", "LIVENESS_INTERVAL_MS", "LIVENESS_GESTURES"):
             values[key] = value
-    if set(values) != {"LIVENESS_BLINKS", "LIVENESS_INTERVAL_MS", "LIVENESS_GESTURE"}:
+    if set(values) != {"LIVENESS_BLINKS", "LIVENESS_INTERVAL_MS", "LIVENESS_GESTURES"}:
         raise ValueError("Mobile liveness challenge is missing required actions.")
     try:
+        gestures = [
+            "look_left" if value == "L" else "look_right"
+            for value in values["LIVENESS_GESTURES"]
+            if value in ("L", "R")
+        ]
+        if len(gestures) != len(values["LIVENESS_GESTURES"]) or len(gestures) not in LIVENESS_GESTURE_COUNTS:
+            raise ValueError
         return (
             int(values["LIVENESS_BLINKS"]),
             int(values["LIVENESS_INTERVAL_MS"]),
-            values["LIVENESS_GESTURE"],
+            gestures,
         )
     except ValueError as error:
         raise ValueError("Mobile liveness challenge is invalid.") from error
 
 
 def validate_liveness_evidence(message: str, evidence_json: str, frames: list[bytes], now: datetime) -> None:
-    required_blinks, interval_ms, gesture = challenge_liveness(message)
+    required_blinks, interval_ms, gestures = challenge_liveness(message)
     try:
         evidence = json.loads(evidence_json)
     except (TypeError, json.JSONDecodeError) as error:
         raise ValueError("Mobile liveness evidence is invalid.") from error
     if not isinstance(evidence, dict) or set(evidence) != {
-        "frames", "required_blinks", "minimum_interval_ms", "required_gesture",
+        "frames", "required_blinks", "minimum_interval_ms", "required_gestures",
     }:
         raise ValueError("Mobile liveness evidence has an invalid shape.")
     records = evidence["frames"]
     if (
         evidence["required_blinks"] != required_blinks
         or evidence["minimum_interval_ms"] != interval_ms
-        or evidence["required_gesture"] != gesture
+        or evidence["required_gestures"] != gestures
         or not isinstance(records, list)
         or len(records) != len(frames)
-        or len(records) != 2 + required_blinks * 2
+        or len(records) != len(gestures) + 1 + required_blinks * 2
     ):
         raise ValueError("Mobile liveness evidence does not match the issued challenge.")
-    expected = [gesture, "open"]
+    expected = [*gestures, "open"]
     for _ in range(required_blinks):
         expected.extend(("closed", "open"))
     if [record.get("state") for record in records] != expected:
@@ -87,17 +95,21 @@ def validate_liveness_evidence(message: str, evidence_json: str, frames: list[by
     now_ms = int(now.timestamp() * 1000)
     if timestamps[0] < started_at - 2_000 or timestamps[-1] > now_ms + 2_000:
         raise ValueError("Mobile liveness capture is stale or outside the challenge.")
-    closed_at = [timestamps[2 + blink * 2] for blink in range(required_blinks)]
+    closed_at = [
+        timestamps[len(gestures) + 1 + blink * 2]
+        for blink in range(required_blinks)
+    ]
     if any(current - previous < interval_ms for previous, current in zip(closed_at, closed_at[1:])):
         raise ValueError("Mobile blinks did not satisfy the issued challenge timing.")
 
     metrics = [extract_liveness_metrics(frame) for frame in frames]
-    gesture_position = metrics[0]["nose_position"]
-    center_position = metrics[1]["nose_position"]
-    moved_left = gesture_position < center_position - 0.05
-    moved_right = gesture_position > center_position + 0.05
-    if (gesture == "look_left" and not moved_left) or (gesture == "look_right" and not moved_right):
-        raise ValueError("The required live head movement was not detected.")
+    center_position = metrics[len(gestures)]["nose_position"]
+    for index, gesture in enumerate(gestures):
+        gesture_position = metrics[index]["nose_position"]
+        moved_left = gesture_position < center_position - 0.05
+        moved_right = gesture_position > center_position + 0.05
+        if (gesture == "look_left" and not moved_left) or (gesture == "look_right" and not moved_right):
+            raise ValueError("The required randomized head movement was not detected.")
     for index, state in enumerate(expected):
         if state == "closed" and metrics[index]["eye_ratio"] > 0.21:
             raise ValueError("A closed-eye frame was not detected.")
@@ -259,11 +271,11 @@ def challenge_message(
     token, separator, suffix = nonce.partition("|")
     liveness = ""
     if separator:
-        blinks, interval, gesture = suffix.split("|")
+        blinks, interval, gestures = suffix.split("|")
         liveness = (
             f"\nLIVENESS_BLINKS={blinks}"
             f"\nLIVENESS_INTERVAL_MS={interval}"
-            f"\nLIVENESS_GESTURE={'look_left' if gesture == 'L' else 'look_right'}"
+            f"\nLIVENESS_GESTURES={gestures}"
         )
     return (
         f"magnus-attendance-device-v1\n{challenge_id}\n{token}\n{user_id}\n{action}"
@@ -316,15 +328,21 @@ async def issue_device_challenge(
 
         device, _credential = row
         challenge_id = uuid4()
+        gestures = "".join(
+            "L" if secrets.choice(LIVENESS_GESTURES) == "look_left" else "R"
+            for _ in range(secrets.choice(LIVENESS_GESTURE_COUNTS))
+        )
         liveness = {
             "required_blinks": secrets.choice(LIVENESS_BLINKS),
             "minimum_interval_ms": secrets.choice(LIVENESS_INTERVALS_MS),
-            "required_gesture": secrets.choice(LIVENESS_GESTURES),
+            "required_gestures": [
+                "look_left" if value == "L" else "look_right" for value in gestures
+            ],
         }
         nonce = (
             f"{secrets.token_urlsafe(24)}|{liveness['required_blinks']}"
             f"|{liveness['minimum_interval_ms']}"
-            f"|{'L' if liveness['required_gesture'] == 'look_left' else 'R'}"
+            f"|{gestures}"
         )
         expires_at = datetime.now(timezone.utc) + CHALLENGE_LIFETIME
         session.add(

@@ -82,16 +82,19 @@ class SubmitClockPunchUseCase(BaseUseCase[ClockAttendanceOutputDTO]):
             raise PermissionDeniedError(
                 "Register this mobile device and get administrator approval before recording attendance."
             )
+        if (
+            data.liveness_json is None
+            or data.frame_images is None
+            or not 7 <= len(data.frame_images) <= 12
+        ):
+            raise PermissionDeniedError(
+                "A complete randomized live gesture and blink capture is required for mobile attendance."
+            )
         try:
-            if data.liveness_json is None:
-                device_proof = await self._proofs.consume(
-                    data.user_id, data.device_challenge_id, "CLOCK", data.device_signature,
-                )
-            else:
-                device_proof = await self._proofs.consume(
-                    data.user_id, data.device_challenge_id, "CLOCK", data.device_signature,
-                    liveness_json=data.liveness_json, frame_images=data.frame_images,
-                )
+            device_proof = await self._proofs.consume(
+                data.user_id, data.device_challenge_id, "CLOCK", data.device_signature,
+                liveness_json=data.liveness_json, frame_images=data.frame_images,
+            )
         except ValueError as error:
             logger.warning(
                 "Attendance rejected because device authorization failed: %s",
@@ -169,15 +172,18 @@ class SubmitBreakPunchUseCase(BaseUseCase[RecordBreakOutputDTO]):
         self._audit = audit
 
     async def _execute(self, data: SubmitBreakPunchInput) -> RecordBreakOutputDTO:
-        if data.liveness_json is None:
-            device_proof = await self._proofs.consume(
-                data.user_id, data.device_challenge_id, "BREAK", data.device_signature,
+        if (
+            data.liveness_json is None
+            or data.frame_images is None
+            or not 7 <= len(data.frame_images) <= 12
+        ):
+            raise PermissionDeniedError(
+                "A complete randomized live gesture and blink capture is required for mobile breaks."
             )
-        else:
-            device_proof = await self._proofs.consume(
-                data.user_id, data.device_challenge_id, "BREAK", data.device_signature,
-                liveness_json=data.liveness_json, frame_images=data.frame_images,
-            )
+        device_proof = await self._proofs.consume(
+            data.user_id, data.device_challenge_id, "BREAK", data.device_signature,
+            liveness_json=data.liveness_json, frame_images=data.frame_images,
+        )
         if data.is_native and device_proof.get("platform") not in NATIVE_PLATFORMS:
             raise PermissionDeniedError(
                 "The mobile attendance endpoint requires an approved Android or iOS device."
