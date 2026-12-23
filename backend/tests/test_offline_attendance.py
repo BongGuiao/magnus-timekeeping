@@ -559,6 +559,7 @@ class OfflineIngestionTests(unittest.IsolatedAsyncioTestCase):
         snapshot = {
             "issued_at": (now - timedelta(hours=1)).isoformat(),
             "expires_at": (now + timedelta(hours=23)).isoformat(),
+            "mobile_liveness_frames": True,
         }
         self.session.permits[self.permit_id] = OfflinePermitModel(
             id=self.permit_id, user_id=self.user_id, device_id=self.device_id,
@@ -632,6 +633,24 @@ class OfflineIngestionTests(unittest.IsolatedAsyncioTestCase):
         stored = next(iter(self.session.events.values()))
         self.assertNotEqual(stored.encrypted_photo, self.image)
         self.assertEqual(photo_cipher().decrypt(stored.encrypted_photo), self.image)
+
+    async def test_legacy_offline_permit_requires_hr_liveness_review(self):
+        permit = self.session.permits[self.permit_id]
+        permit.snapshot.pop("mobile_liveness_frames")
+        self.payload["permit_token"] = jwt.encode(
+            {
+                "aud": "magnus-offline-v1",
+                "permit_id": str(permit.id),
+                "snapshot_hash": fingerprint(permit.snapshot),
+            },
+            settings.SECRET_KEY,
+            algorithm=settings.ALGORITHM,
+        )
+        result = await self.submit()
+        self.assertEqual(result["status"], "NEEDS_REVIEW")
+        self.assertIn("HR photo review", result["reason"])
+        self.gateway._apply.assert_not_awaited()
+        self.assertIsNotNone(next(iter(self.session.events.values())).encrypted_photo)
 
     async def test_expired_capture_gets_durable_rejection_without_applying_attendance(self):
         permit = self.session.permits[self.permit_id]

@@ -114,7 +114,7 @@ async def get_clock_policy(policy: AttendanceClockPolicy = Depends(resolve_atten
 )
 @log_rejected_punches("CLOCK")
 async def clock_attendance(
-    file: UploadFile = File(...),
+    frames: list[UploadFile] = File(...),
     user_id: UUID = Form(...),
     clock_out_confirmed: bool = Form(default=False),
     latitude: float | None = Form(default=None, ge=-90, le=90),
@@ -122,16 +122,20 @@ async def clock_attendance(
     gps_accuracy_meters: float | None = Form(default=None, gt=0),
     device_challenge_id: UUID | None = Form(default=None),
     device_signature: str | None = Form(default=None, min_length=86, max_length=86),
+    liveness: str | None = Form(default=None, max_length=5000),
     policy: AttendanceClockPolicy = Depends(resolve_attendance_clock_policy),
     use_case: SubmitClockPunchUseCase = Depends(get_submit_clock_punch_use_case),
 ):
     """Records attendance after matching the captured face to the selected employee."""
     _require_native_attendance_client(policy)
+    if not 6 <= len(frames) <= 8:
+        raise HTTPException(422, "A complete mobile liveness frame sequence is required.")
+    frame_images = [await _read_face_image(frame) for frame in frames]
     with http_errors():
         result = await use_case.execute(
             SubmitClockPunchInput(
                 user_id=user_id,
-                image_bytes=await _read_face_image(file),
+                image_bytes=frame_images[-1],
                 clock_channel=policy.as_metadata(),
                 enforce_geofence=policy.geofence_required,
                 is_native=policy.is_native,
@@ -141,6 +145,8 @@ async def clock_attendance(
                 latitude=latitude,
                 longitude=longitude,
                 gps_accuracy_meters=gps_accuracy_meters,
+                liveness_json=liveness,
+                frame_images=frame_images,
             )
         )
     return ResponseEnvelope[ClockResponseSchema](
@@ -173,9 +179,10 @@ async def clock_attendance(
 async def clock_break_attendance(
     break_type: str = Form(...),
     user_id: UUID = Form(...),
-    file: UploadFile = File(...),
+    frames: list[UploadFile] = File(...),
     device_challenge_id: UUID = Form(...),
     device_signature: str = Form(..., min_length=86, max_length=86),
+    liveness: str = Form(..., max_length=5000),
     latitude: float | None = Form(default=None, ge=-90, le=90),
     longitude: float | None = Form(default=None, ge=-180, le=180),
     gps_accuracy_meters: float | None = Form(default=None, gt=0),
@@ -184,18 +191,23 @@ async def clock_break_attendance(
 ):
     """Records a break after matching the captured face to the selected employee."""
     _require_native_attendance_client(policy)
+    if not 6 <= len(frames) <= 8:
+        raise HTTPException(422, "A complete mobile liveness frame sequence is required.")
+    frame_images = [await _read_face_image(frame) for frame in frames]
     with http_errors():
         result = await use_case.execute(
             SubmitBreakPunchInput(
                 user_id=user_id,
                 break_type=break_type,
-                image_bytes=await _read_face_image(file),
+                image_bytes=frame_images[-1],
                 device_challenge_id=device_challenge_id,
                 device_signature=device_signature,
                 punch_metadata=build_punch_metadata(
                     latitude, longitude, gps_accuracy_meters, policy, datetime.now(timezone.utc),
                 ),
                 is_native=policy.is_native,
+                liveness_json=liveness,
+                frame_images=frame_images,
             )
         )
     return ResponseEnvelope[BreakResponseSchema](

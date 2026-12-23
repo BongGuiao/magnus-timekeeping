@@ -1,5 +1,8 @@
 import threading
 import unittest
+import hashlib
+import json
+from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -28,6 +31,9 @@ from app.attendance.infrastructure.device_challenge_router import (
 )
 from app.attendance.infrastructure.punch_exceptions import log_rejected_punches
 from app.core.database import init_db_models
+from app.filemaintenance.devices.application.device_proof import (
+    challenge_message, validate_liveness_evidence,
+)
 
 # Rejected punches instantiate mapped models; register them all first, as the app does at startup.
 init_db_models()
@@ -44,8 +50,11 @@ class FakeProofs:
         self.result, self.error = result, error
         self.consume_calls, self.issue_calls = [], []
 
-    async def consume(self, user_id, challenge_id, action, signature):
-        self.consume_calls.append((user_id, challenge_id, action, signature))
+    async def consume(
+        self, user_id, challenge_id, action, signature,
+        liveness_json=None, frame_images=None,
+    ):
+        self.consume_calls.append((user_id, challenge_id, action, signature, liveness_json, frame_images))
         if self.error:
             raise self.error
         return self.result
@@ -164,7 +173,9 @@ class BreakPunchUseCaseTests(unittest.IsolatedAsyncioTestCase):
             threading.get_ident(), event_loop_thread,
         )
         await self.use_case(proofs).execute(data)
-        self.assertEqual(proofs.consume_calls, [(data.user_id, data.device_challenge_id, "BREAK", "sig")])
+        self.assertEqual(proofs.consume_calls[0][:4], (
+            data.user_id, data.device_challenge_id, "BREAK", "sig",
+        ))
         dto = self.record_break.execute.await_args.args[0]
         self.assertEqual((dto.break_type, dto.device_proof, dto.punch_metadata),
                          ("meal_break_out_at", device, {"client_source": "native"}))
@@ -186,6 +197,50 @@ class BreakPunchUseCaseTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DeviceChallengeTests(unittest.IsolatedAsyncioTestCase):
+    def test_mobile_liveness_rejects_replay_and_accepts_live_state_changes(self):
+        now = datetime.now(timezone.utc)
+        message = challenge_message(
+            uuid4(), "nonce|2|450|L", uuid4(), "CLOCK", now + timedelta(seconds=90),
+        )
+        started = int(now.timestamp() * 1000)
+        frames = [f"frame-{index}".encode() for index in range(6)]
+        states = ("look_left", "open", "closed", "open", "closed", "open")
+        timestamps = (started, started + 20, started + 80, started + 120, started + 650, started + 700)
+        evidence = json.dumps({
+            "frames": [
+                {
+                    "hash": hashlib.sha256(frame).hexdigest(),
+                    "state": state,
+                    "captured_at": captured_at,
+                }
+                for frame, state, captured_at in zip(frames, states, timestamps)
+            ],
+            "required_blinks": 2,
+            "minimum_interval_ms": 450,
+            "required_gesture": "look_left",
+        })
+        metrics = [
+            {"nose_position": 0.42, "eye_ratio": 0.28},
+            {"nose_position": 0.55, "eye_ratio": 0.28},
+            {"nose_position": 0.55, "eye_ratio": 0.18},
+            {"nose_position": 0.55, "eye_ratio": 0.28},
+            {"nose_position": 0.55, "eye_ratio": 0.18},
+            {"nose_position": 0.55, "eye_ratio": 0.28},
+        ]
+        with patch(
+            "app.filemaintenance.devices.application.device_proof.extract_liveness_metrics",
+            side_effect=metrics,
+        ):
+            validate_liveness_evidence(message, evidence, frames, now)
+        with self.assertRaisesRegex(ValueError, "modified or reused"):
+            validate_liveness_evidence(message, evidence, [*frames[:-1], b"replayed"], now)
+        missing_gesture = [{**item, "nose_position": 0.55} for item in metrics]
+        with patch(
+            "app.filemaintenance.devices.application.device_proof.extract_liveness_metrics",
+            side_effect=missing_gesture,
+        ), self.assertRaisesRegex(ValueError, "head movement"):
+            validate_liveness_evidence(message, evidence, frames, now)
+
     async def test_employees_can_only_request_challenges_for_themselves_but_admins_for_anyone(self):
         me, someone_else = uuid4(), uuid4()
         for actor, admin, target, allowed in (
@@ -236,8 +291,9 @@ class ClockRouterTests(unittest.IsolatedAsyncioTestCase):
 
     async def call_clock(self, use_case, upload, policy=None, **changes):
         values = dict(
-            file=upload, user_id=uuid4(), clock_out_confirmed=True, latitude=14.5, longitude=121.0,
+            frames=[upload] * 6, user_id=uuid4(), clock_out_confirmed=True, latitude=14.5, longitude=121.0,
             gps_accuracy_meters=10, device_challenge_id=uuid4(), device_signature="s" * 86,
+            liveness="{}",
             policy=policy or AttendanceClockPolicy("mobile", True, "10.0.0.1", is_native=True), use_case=use_case,
         )
         values.update(changes)
@@ -277,9 +333,9 @@ class ClockRouterTests(unittest.IsolatedAsyncioTestCase):
         )))
         policy = AttendanceClockPolicy("mobile", True, None, is_native=True)
         response = await clock_break_attendance(
-            break_type="meal_break_out_at", user_id=uuid4(), file=self.upload(b"face"),
+            break_type="meal_break_out_at", user_id=uuid4(), frames=[self.upload(b"face")] * 6,
             device_challenge_id=uuid4(), device_signature="s" * 86, latitude=14.5, longitude=121.0,
-            gps_accuracy_meters=10, policy=policy, use_case=use_case,
+            gps_accuracy_meters=10, policy=policy, use_case=use_case, liveness="{}",
         )
         metadata = use_case.execute.await_args.args[0].punch_metadata
         self.assertEqual((metadata["client_source"], metadata["location_report"]["latitude"]), ("native", 14.5))
@@ -318,8 +374,9 @@ class ClockRouterTests(unittest.IsolatedAsyncioTestCase):
         use_case = MagicMock(execute=AsyncMock())
         with self.assertRaises(HTTPException) as error:
             await clock_break_attendance(
-                break_type="meal_break_out_at", user_id=uuid4(), file=self.upload(b"face"),
+                break_type="meal_break_out_at", user_id=uuid4(), frames=[self.upload(b"face")] * 6,
                 device_challenge_id=uuid4(), device_signature="s" * 86, policy=policy, use_case=use_case,
+                liveness="{}",
             )
         self.assertEqual(error.exception.status_code, 403)
         self.assertIn("attendance kiosk", error.exception.detail)

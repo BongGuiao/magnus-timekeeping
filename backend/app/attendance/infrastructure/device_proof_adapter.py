@@ -1,3 +1,4 @@
+from typing import Any
 from uuid import UUID
 
 from app.attendance.application.punch_ports import DeviceAction
@@ -14,10 +15,14 @@ class DeviceChallengeProofService:
     def __init__(self, uow: GenUnitOfWork):
         self._uow = uow
 
-    async def issue(self, user_id: UUID, device_uuid: str, action: DeviceAction) -> dict[str, str]:
+    async def issue(self, user_id: UUID, device_uuid: str, action: DeviceAction) -> dict[str, Any]:
         return await issue_device_challenge(self._uow, user_id, device_uuid, action)
 
     async def consume(
-        self, user_id: UUID, challenge_id: UUID, action: DeviceAction, signature: str
+        self, user_id: UUID, challenge_id: UUID, action: DeviceAction, signature: str,
+        liveness_json: str | None = None, frame_images: list[bytes] | None = None,
     ) -> dict[str, str]:
-        return await consume_device_challenge(self._uow, user_id, challenge_id, action, signature)
+        return await consume_device_challenge(
+            self._uow, user_id, challenge_id, action, signature,
+            liveness_json=liveness_json, frame_images=frame_images,
+        )

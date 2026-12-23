@@ -58,6 +58,8 @@ class SubmitClockPunchInput:
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     gps_accuracy_meters: Optional[float] = None
+    liveness_json: str | None = None
+    frame_images: list[bytes] | None = None
 
 
 class SubmitClockPunchUseCase(BaseUseCase[ClockAttendanceOutputDTO]):
@@ -81,9 +83,15 @@ class SubmitClockPunchUseCase(BaseUseCase[ClockAttendanceOutputDTO]):
                 "Register this mobile device and get administrator approval before recording attendance."
             )
         try:
-            device_proof = await self._proofs.consume(
-                data.user_id, data.device_challenge_id, "CLOCK", data.device_signature
-            )
+            if data.liveness_json is None:
+                device_proof = await self._proofs.consume(
+                    data.user_id, data.device_challenge_id, "CLOCK", data.device_signature,
+                )
+            else:
+                device_proof = await self._proofs.consume(
+                    data.user_id, data.device_challenge_id, "CLOCK", data.device_signature,
+                    liveness_json=data.liveness_json, frame_images=data.frame_images,
+                )
         except ValueError as error:
             logger.warning(
                 "Attendance rejected because device authorization failed: %s",
@@ -141,6 +149,8 @@ class SubmitBreakPunchInput:
     device_signature: str
     punch_metadata: dict[str, Any]
     is_native: bool = False
+    liveness_json: str | None = None
+    frame_images: list[bytes] | None = None
 
 
 class SubmitBreakPunchUseCase(BaseUseCase[RecordBreakOutputDTO]):
@@ -159,9 +169,15 @@ class SubmitBreakPunchUseCase(BaseUseCase[RecordBreakOutputDTO]):
         self._audit = audit
 
     async def _execute(self, data: SubmitBreakPunchInput) -> RecordBreakOutputDTO:
-        device_proof = await self._proofs.consume(
-            data.user_id, data.device_challenge_id, "BREAK", data.device_signature
-        )
+        if data.liveness_json is None:
+            device_proof = await self._proofs.consume(
+                data.user_id, data.device_challenge_id, "BREAK", data.device_signature,
+            )
+        else:
+            device_proof = await self._proofs.consume(
+                data.user_id, data.device_challenge_id, "BREAK", data.device_signature,
+                liveness_json=data.liveness_json, frame_images=data.frame_images,
+            )
         if data.is_native and device_proof.get("platform") not in NATIVE_PLATFORMS:
             raise PermissionDeniedError(
                 "The mobile attendance endpoint requires an approved Android or iOS device."

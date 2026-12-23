@@ -27,6 +27,9 @@ class DeviceChallengeResponse(BaseModel):
     challenge_id: UUID
     message: str
     expires_at: str
+    required_blinks: int = 2
+    minimum_interval_ms: int = 450
+    required_gesture: str = "look_left"
 
 
 @router.post(
