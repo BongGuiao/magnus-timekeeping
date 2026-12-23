@@ -136,6 +136,7 @@ async def list_offline_events(
     review: bool = False, limit: int = 50, offset: int = 0,
     claims: dict = Depends(get_current_user_claims), uow: GenUnitOfWork = Depends(get_unit_of_work),
     authorization_use_case: GetCurrentAuthorizationUseCase = Depends(get_current_authorization_use_case),
+    employee_code: str | None = None,
 ):
     reviewer = await get_offline_review_actor(claims, authorization_use_case) if review else None
     actor = reviewer.user_id if reviewer else _actor(claims)
@@ -163,11 +164,20 @@ async def list_offline_events(
                 .where(OfflinePunchEventModel.status == "NEEDS_REVIEW",
                        OfflinePunchEventModel.reviewed_at.is_(None),
                        OfflinePunchEventModel.user_id != actor)
-                .order_by(OfflinePunchEventModel.received_at.desc())
+                .order_by(
+                    EmployeeModel.employee_no.asc().nulls_last(),
+                    OfflinePunchEventModel.captured_at.asc(),
+                    OfflinePunchEventModel.sequence.asc(),
+                    OfflinePunchEventModel.received_at.asc(),
+                )
                 .limit(min(max(limit, 1), 100)).offset(max(offset, 0))
             )
             if allowed_user_ids is not None:
                 review_statement = review_statement.where(OfflinePunchEventModel.user_id.in_(allowed_user_ids))
+            if employee_code and employee_code.strip():
+                review_statement = review_statement.where(
+                    EmployeeModel.employee_no.ilike(f"%{employee_code.strip()}%")
+                )
             events = (await uow.session.execute(review_statement)).all()
         else:
             own_statement = (
@@ -180,6 +190,7 @@ async def list_offline_events(
             events = [(event, None) for event in own_events]
         return ResponseEnvelope(data=[{
             **event_result(event), "user_id": str(event.user_id), "action": event.payload["action"],
+            "sequence": event.sequence,
             **({"employee_code": employee_code} if review else {}),
             **({"clock_trusted": event.payload.get("clock_trusted") is True} if review else {}),
             "payload": {key: event.payload.get(key) for key in (
@@ -218,10 +229,17 @@ async def approve_offline_event(
 @router.post("/events/{event_id}/review")
 async def review_offline_event(
     event_id: UUID, payload: ReviewSchema, actor: OfflineReviewActor = Depends(get_offline_review_actor),
+):
+    raise HTTPException(409, "This review action is no longer available. Refresh the page and choose approve or disapprove.")
+
+
+@router.post("/events/{event_id}/disapprove")
+async def disapprove_offline_event(
+    event_id: UUID, payload: ReviewSchema, actor: OfflineReviewActor = Depends(get_offline_review_actor),
     uow: GenUnitOfWork = Depends(get_unit_of_work),
 ):
     if not payload.notes.strip():
-        raise HTTPException(422, "Review notes are required.")
+        raise HTTPException(422, "A reason for disapproval is required.")
     async with uow:
         if uow.session is None:
             raise RuntimeError("Offline review requires an active transaction.")
@@ -233,6 +251,9 @@ async def review_offline_event(
             await require_offline_event_access(uow.session, actor, event)
         if event.status != "NEEDS_REVIEW" or event.reviewed_at:
             raise HTTPException(409, "This event does not require review.")
+        if event.attendance_id is not None:
+            raise HTTPException(409, "This event is already linked to attendance. Refresh the page.")
+        event.status = "REJECTED"
         event.reviewed_by, event.reviewed_at = actor.user_id, datetime.now(timezone.utc)
         event.review_notes = payload.notes.strip()
         event.encrypted_photo = None

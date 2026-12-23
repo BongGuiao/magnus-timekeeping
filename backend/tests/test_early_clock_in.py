@@ -5,6 +5,9 @@ from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import JSON, Column, Integer, create_engine
+from sqlalchemy.orm import Session, declarative_base
+
 from app.attendance.application.use_case import (
     ClockAttendanceInputDTO,
     ClockAttendanceUseCase,
@@ -434,6 +437,47 @@ class EarlyClockInUseCaseTests(unittest.IsolatedAsyncioTestCase):
             result = await self.clock_in(device_approved=False)
         self.assertTrue(result.approval_required)
         assign.assert_not_awaited()
+
+    async def test_clock_out_keeps_shared_metadata_unchanged_and_saves_offline_evidence(self):
+        self.now = self.start + timedelta(hours=9)
+        base = declarative_base()
+
+        class MetadataRow(base):
+            __tablename__ = "metadata_test"
+            id = Column(Integer, primary_key=True)
+            punch_metadata = Column(JSON, nullable=False)
+
+        engine = create_engine("sqlite:///:memory:")
+        self.addCleanup(engine.dispose)
+        base.metadata.create_all(engine)
+        with Session(engine) as session:
+            row = MetadataRow(id=1, punch_metadata={"schedule_context": {"ot_eligible": False}})
+            session.add(row)
+            session.commit()
+            shared_metadata = row.punch_metadata
+            record = AttendanceEntity(
+                id=uuid4(), user_id=self.user_id, work_date=self.start.date(),
+                clock_in_at=self.start, expected_clock_in_at=self.start,
+                expected_clock_out_at=self.now, record_status="VALID",
+                punch_metadata=shared_metadata,
+            )
+            self.attendance.find_all.return_value = [record]
+
+            def update(updated):
+                session.merge(MetadataRow(id=1, punch_metadata=updated.punch_metadata))
+                session.flush()
+                return updated
+
+            self.attendance.update = AsyncMock(side_effect=update)
+            event_id = str(uuid4())
+            with patch("app.attendance.application.use_case.resolve_record_break_rules", new=AsyncMock(return_value=[])):
+                await self.use_case._execute(ClockAttendanceInputDTO(
+                    user_id=self.user_id, image_bytes=b"image", requested_action="clock_out",
+                    captured_at=self.now, punch_metadata={"offline_event_id": event_id},
+                ))
+            self.assertNotIn("clock_out", shared_metadata)
+            session.expire(row)
+            self.assertEqual(row.punch_metadata["clock_out"]["offline_event_id"], event_id)
 
     async def test_previous_evening_punch_uses_next_days_shift(self):
         self.now = self.start.replace(hour=23, minute=45)

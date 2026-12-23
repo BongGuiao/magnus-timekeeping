@@ -8,6 +8,7 @@ export interface OfflineReviewEvent {
   employee_code: string | null
   clock_trusted: boolean
   action: string
+  sequence: number
   captured_at: string
   received_at: string
   reason: string | null
@@ -77,10 +78,14 @@ function rethrow(error: unknown): never {
   throw error
 }
 
-export async function fetchOfflineReviewEvents(): Promise<OfflineReviewEvent[]> {
+export async function fetchOfflineReviewEvents(employeeCode = ''): Promise<OfflineReviewEvent[]> {
   try {
     const response = await apiClient.get<ApiSuccessEnvelope<OfflineReviewEvent[]>>('/attendance/offline/events', {
-      params: { review: true, limit: 50 },
+      params: {
+        review: true,
+        limit: 50,
+        ...(employeeCode.trim() ? { employee_code: employeeCode.trim() } : {}),
+      },
     })
     return response.data.data
   } catch (error) {
@@ -88,9 +93,15 @@ export async function fetchOfflineReviewEvents(): Promise<OfflineReviewEvent[]> 
   }
 }
 
-export async function reviewOfflineEvent(eventId: string, notes: string): Promise<void> {
+export async function disapproveOfflineEvent(eventId: string, notes: string): Promise<void> {
   try {
-    await apiClient.post(`/attendance/offline/events/${eventId}/review`, { notes })
+    const response = await apiClient.post<ApiSuccessEnvelope<{ event_id: string; status: string; attendance_id: string | null }>>(
+      `/attendance/offline/events/${eventId}/disapprove`, { notes },
+    )
+    const result = response.data.data
+    if (result.event_id !== eventId || result.status !== 'REJECTED' || result.attendance_id !== null) {
+      throw new Error('The server did not confirm the disapproval. Refresh the review list before retrying.')
+    }
   } catch (error) {
     rethrow(error)
   }

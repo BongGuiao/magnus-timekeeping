@@ -174,6 +174,32 @@ test('offline audit displays authorization failures instead of an empty report',
   assert.equal(find(render(), (node) => node.type === 'table'), undefined)
 })
 
+test('offline audit distinguishes reviewer decisions from automatic outcomes', async () => {
+  const render = createOfflineAudit({ fetchOfflineAudit: async () => ({
+    items: [
+      { status: 'REJECTED', reviewed_at: 'reviewed' },
+      { status: 'REJECTED', reviewed_at: null },
+      { status: 'ACCEPTED', reviewed_at: 'reviewed' },
+      { status: 'ACCEPTED', reviewed_at: null },
+    ].map(({ status, reviewed_at }, index) => ({
+      event_id: `event-${index}`, employee_code: '0756', action: 'clock_in',
+      captured_at: 'capture', received_at: 'receive', status,
+      reason: 'Untrusted clock', clock_trusted: false, attendance_id: null,
+      reviewed_at, reviewer_code: reviewed_at ? 'SUP-1' : null,
+      review_notes: reviewed_at ? 'Incorrect punch' : null,
+      location: { latitude: null, longitude: null, accuracy_meters: null, geofences: [] },
+    })),
+    next_offset: null,
+  }) })
+  find(render(), (node) => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  await flush()
+  assert.ok(find(render(), (node) => node.props?.children === 'Disapproved'))
+  assert.ok(find(render(), (node) => node.props?.children === 'Rejected by system'))
+  assert.ok(find(render(), (node) => node.props?.children === 'Approved'))
+  assert.ok(find(render(), (node) => node.props?.children === 'Accepted automatically'))
+  assert.ok(find(render(), (node) => node.props?.children === 'Incorrect punch'))
+})
+
 test('offline audit API sends the selected scope and omits a blank employee filter', async () => {
   let received
   const api = load(join('lib', 'offlineAttendanceApi.ts'), {

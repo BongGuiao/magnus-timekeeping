@@ -5,6 +5,12 @@ import { formatManilaDateTime } from '../../lib/officialBusinessApi'
 const manilaDate = (daysAgo = 0) => new Date(Date.now() + 8 * 60 * 60 * 1000 - daysAgo * 86_400_000).toISOString().slice(0, 10)
 const fieldClass = 'mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm'
 
+function statusLabel(item: OfflineAuditEvent): string {
+  if (item.status === 'NEEDS_REVIEW') return item.reviewed_at ? 'Needs review - closed without applying' : 'Needs review - pending'
+  if (item.status === 'REJECTED') return item.reviewed_at ? 'Disapproved' : 'Rejected by system'
+  return item.reviewed_at ? 'Approved' : 'Accepted automatically'
+}
+
 export default function OfflineAttendanceAuditPanel({ scope }: { scope: OfflineAuditScope }) {
   const [fromDate, setFromDate] = useState(() => manilaDate(6))
   const [toDate, setToDate] = useState(() => manilaDate())
@@ -56,8 +62,8 @@ export default function OfflineAttendanceAuditPanel({ scope }: { scope: OfflineA
             <select value={state} className={fieldClass} onChange={(event) => { setState(event.target.value as OfflineAuditState); setItems(null) }}>
               <option value="pending">Needs review - pending</option>
               <option value="closed">Needs review - closed without applying</option>
-              <option value="accepted">Accepted</option>
-              <option value="rejected">Rejected</option>
+              <option value="accepted">Approved / accepted</option>
+              <option value="rejected">Disapproved / rejected</option>
               <option value="all">All statuses</option>
             </select>
           </label>
@@ -95,7 +101,7 @@ export default function OfflineAttendanceAuditPanel({ scope }: { scope: OfflineA
                       </div>
                     ))}
                   </td>
-                  <td className="px-3 py-3"><p className="font-semibold">{item.status === 'NEEDS_REVIEW' ? item.reviewed_at ? 'Needs review - closed without applying' : 'Needs review - pending' : item.status}</p>
+                  <td className="px-3 py-3"><p className="font-semibold">{statusLabel(item)}</p>
                     {item.reason && <p className="mt-1 max-w-xs text-amber-800">{item.reason}</p>}
                     {item.clock_trusted === false && <p className="mt-1 text-amber-800">Clock reference untrusted</p>}
                   </td>

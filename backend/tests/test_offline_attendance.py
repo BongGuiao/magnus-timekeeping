@@ -151,6 +151,27 @@ class OfflineReviewListTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("LEFT OUTER JOIN identity.users", statement)
         self.assertIn("LEFT OUTER JOIN hr.employees", statement)
         self.assertIn("hr.employees.employee_no", statement)
+        self.assertIn("hr.employees.employee_no ASC NULLS LAST", statement)
+        self.assertIn("offline_punch_events.captured_at ASC", statement)
+        self.assertIn("offline_punch_events.sequence ASC", statement)
+        self.assertEqual(result.data[0]["sequence"], event.sequence)
+
+    async def test_review_filters_employee_code_before_paginating(self):
+        from app.attendance.infrastructure.offline_router import list_offline_events
+
+        actor_id = uuid4()
+        session = FakeSession()
+        session.execute = AsyncMock(return_value=SimpleNamespace(all=lambda: []))
+        await list_offline_events(
+            review=True, limit=50, offset=0, employee_code="  emp-001 ",
+            claims={"sub": str(actor_id)}, uow=FakeUow(session),
+            authorization_use_case=SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(
+                employee_id=uuid4(), role_codes=["HR_ADMIN"], permission_codes=[],
+            ))),
+        )
+        statement = session.execute.await_args.args[0]
+        self.assertIn("%emp-001%", statement.compile().params.values())
+        self.assertIn("lower(hr.employees.employee_no) LIKE lower", str(statement))
 
     async def test_employee_event_list_keeps_its_existing_response(self):
         from app.attendance.infrastructure.offline_router import list_offline_events
@@ -292,8 +313,8 @@ class OfflineApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn([self.user.id], list(parameters.values()))
         self.assertNotIn([other_user.id], list(parameters.values()))
 
-    async def test_photo_and_mark_reviewed_use_the_same_event_scope(self):
-        from app.attendance.infrastructure.offline_router import ReviewSchema, offline_event_photo, review_offline_event
+    async def test_photo_and_disapproval_use_the_same_event_scope(self):
+        from app.attendance.infrastructure.offline_router import ReviewSchema, offline_event_photo, disapprove_offline_event
         from app.auth.infrastructure.approval_routing import OrgUnitApprover
         from fastapi import HTTPException
 
@@ -302,13 +323,61 @@ class OfflineApprovalTests(unittest.IsolatedAsyncioTestCase):
                    new=AsyncMock(return_value=OrgUnitApprover(uuid4(), uuid4(), uuid4()))):
             for operation in (
                 offline_event_photo(self.event.id, actor, FakeUow(self.session)),
-                review_offline_event(self.event.id, ReviewSchema(notes="Reviewed"), actor, FakeUow(self.session)),
+                disapprove_offline_event(self.event.id, ReviewSchema(notes="Incorrect punch"), actor, FakeUow(self.session)),
             ):
                 with self.assertRaises(HTTPException) as error:
                     await operation
                 self.assertEqual(error.exception.status_code, 403)
         self.assertIsNone(self.event.reviewed_at)
         self.assertIsNotNone(self.event.encrypted_photo)
+
+    async def test_disapproval_records_reason_and_never_applies_attendance(self):
+        from app.attendance.infrastructure.offline_router import ReviewSchema, disapprove_offline_event
+        from app.auth.infrastructure.approval_routing import OrgUnitApprover
+        from fastapi import HTTPException
+
+        actor = OfflineReviewActor(self.actor.user_id, self.actor.employee_id, False)
+        with patch("app.attendance.infrastructure.offline_gateway.resolve_org_unit_approver",
+                   new=AsyncMock(return_value=OrgUnitApprover(actor.employee_id, uuid4(), uuid4()))):
+            with self.assertRaises(HTTPException) as error:
+                await disapprove_offline_event(self.event.id, ReviewSchema(notes="   "), actor, FakeUow(self.session))
+            self.assertEqual(error.exception.status_code, 422)
+            result = await disapprove_offline_event(
+                self.event.id, ReviewSchema(notes=" Incorrect punch "), actor, FakeUow(self.session),
+            )
+        self.assertEqual(result.data["status"], "REJECTED")
+        self.assertIsNone(result.data["attendance_id"])
+        self.assertEqual(self.event.review_notes, "Incorrect punch")
+        self.assertEqual(self.event.reviewed_by, actor.user_id)
+        self.assertIsNotNone(self.event.reviewed_at)
+        self.assertIsNone(self.event.encrypted_photo)
+        self.gateway._apply.assert_not_awaited()
+        with self.assertRaises(HTTPException) as error:
+            await disapprove_offline_event(self.event.id, ReviewSchema(notes="Again"), self.actor, FakeUow(self.session))
+        self.assertEqual(error.exception.status_code, 409)
+
+    async def test_legacy_review_endpoint_refuses_to_close_without_a_decision(self):
+        from app.attendance.infrastructure.offline_router import ReviewSchema, review_offline_event
+        from fastapi import HTTPException
+
+        with self.assertRaises(HTTPException) as error:
+            await review_offline_event(self.event.id, ReviewSchema(notes="Approved"), self.actor)
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(self.event.status, "NEEDS_REVIEW")
+        self.assertIsNone(self.event.reviewed_at)
+        self.assertIsNotNone(self.event.encrypted_photo)
+
+    async def test_hr_can_disapprove_another_employee_but_not_their_own_punch(self):
+        from app.attendance.infrastructure.offline_router import ReviewSchema, disapprove_offline_event
+        from fastapi import HTTPException
+
+        self_actor = OfflineReviewActor(self.user.id, self.user.employee_id, True)
+        with self.assertRaises(HTTPException) as error:
+            await disapprove_offline_event(self.event.id, ReviewSchema(notes="Incorrect"), self_actor, FakeUow(self.session))
+        self.assertEqual(error.exception.status_code, 403)
+        self.assertEqual(self.event.status, "NEEDS_REVIEW")
+        result = await disapprove_offline_event(self.event.id, ReviewSchema(notes="Incorrect"), self.actor, FakeUow(self.session))
+        self.assertEqual(result.data["status"], "REJECTED")
 
     async def test_current_org_unit_approver_can_apply(self):
         from app.auth.infrastructure.approval_routing import OrgUnitApprover
@@ -319,9 +388,14 @@ class OfflineApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "ACCEPTED")
 
     async def test_failed_validation_keeps_event_pending_and_photo_retained(self):
+        from app.core.generics.uow import GenUnitOfWork
+
+        self.gateway._uow = GenUnitOfWork(Mock(return_value=self.session))
         self.gateway._apply.side_effect = ValueError("Payroll is locked.")
         with self.assertRaisesRegex(ConflictError, "Payroll is locked"):
             await self.gateway.approve(self.event.id, self.actor, "Verified")
+        self.session.rollback.assert_awaited_once()
+        self.session.commit.assert_not_awaited()
         self.assertEqual(self.event.status, "NEEDS_REVIEW")
         self.assertIsNone(self.event.reviewed_at)
         self.assertIsNotNone(self.event.encrypted_photo)
@@ -374,7 +448,7 @@ class OfflineApprovalTests(unittest.IsolatedAsyncioTestCase):
                  "radius_meters": 100, "maximum_gps_accuracy_meters": 30}
         self.permit.snapshot.update(geofences=[fence], schedules={self.now.date().isoformat(): snapshot_json(asdict(schedule))})
         self.event.payload["previous_at"] = previous.isoformat()
-        self.session.scalar.side_effect = [latest, SimpleNamespace(id=uuid4())]
+        self.session.scalar.side_effect = [latest, SimpleNamespace(id=uuid4(), record_status="VALID")]
         self.session.scalars = AsyncMock(return_value=SimpleNamespace(all=lambda: []))
         self.gateway._policy = AsyncMock(return_value=[fence])
         review = {"reviewed_by": str(self.actor.user_id), "capture_time_confirmed": True}
@@ -400,13 +474,32 @@ class OfflineApprovalTests(unittest.IsolatedAsyncioTestCase):
                         review=review,
                     )
             clock.return_value.execute.assert_not_awaited()
-            self.session.scalar.side_effect = [latest, SimpleNamespace(id=uuid4())]
+            self.session.scalar.side_effect = [latest, SimpleNamespace(id=uuid4(), record_status="INVALID")]
             self.session.scalars.return_value = SimpleNamespace(all=lambda: [])
             clock.return_value.execute.return_value = SimpleNamespace(action="clock_out")
+            with self.assertRaisesRegex(ValueError, "attendance record is not valid"):
+                await SqlAlchemyOfflineAttendanceGateway._apply(
+                    self.gateway, self.session, self.user, self.device, self.permit, self.event, self.image,
+                    review=review,
+                )
+            self.assertEqual(self.event.status, "NEEDS_REVIEW")
+            self.assertIsNone(self.event.attendance_id)
+            self.assertIsNotNone(self.event.encrypted_photo)
+            self.session.scalar.side_effect = [latest, None]
+            with self.assertRaisesRegex(ValueError, "could not be verified"):
+                await SqlAlchemyOfflineAttendanceGateway._apply(
+                    self.gateway, self.session, self.user, self.device, self.permit, self.event, self.image,
+                    review=review,
+                )
+            record = SimpleNamespace(id=uuid4(), record_status="VALID")
+            self.session.scalar.side_effect = [latest, record]
             await SqlAlchemyOfflineAttendanceGateway._apply(
                 self.gateway, self.session, self.user, self.device, self.permit, self.event, self.image,
                 review=review,
             )
+            query = self.session.scalar.await_args.args[0]
+            self.assertIn("clock_out_at", str(query))
+            self.assertIn(str(self.event.id), query.compile().params.values())
         data = clock.return_value.execute.await_args.args[0]
         self.assertEqual(data.captured_at, self.now)
         self.assertEqual(data.requested_action, "clock_out")
@@ -414,6 +507,7 @@ class OfflineApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data.actor_id, self.actor.user_id)
         self.assertEqual(data.punch_metadata["offline_approval"], review)
         self.assertEqual(self.event.status, "ACCEPTED")
+        self.assertEqual(self.event.attendance_id, record.id)
 
     async def test_time_confirmation_does_not_override_device_gps_or_sequence_failures(self):
         fence = {"shape": "CIRCLE", "latitude": 14.6, "longitude": 121,
@@ -435,7 +529,7 @@ class OfflineApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.event.payload["latitude"] = 14.6
         self.event.payload["previous_at"] = (self.now - timedelta(hours=2)).isoformat()
         self.session.scalar.return_value = None
-        with self.assertRaisesRegex(ValueError, "sequence"):
+        with self.assertRaisesRegex(ValueError, "Approve any earlier offline punch"):
             await SqlAlchemyOfflineAttendanceGateway._apply(
                 self.gateway, self.session, self.user, self.device, self.permit, self.event, self.image, review=review,
             )
@@ -618,7 +712,7 @@ class OfflineIngestionTests(unittest.IsolatedAsyncioTestCase):
         self.session.scalar.return_value = latest
         event = OfflinePunchEventModel(id=uuid4(), payload=self.payload,
                                         captured_at=datetime.now(timezone.utc))
-        with self.assertRaisesRegex(ValueError, "sequence"):
+        with self.assertRaisesRegex(ValueError, "earlier offline punch"):
             await SqlAlchemyOfflineAttendanceGateway._apply(
                 self.gateway, self.session, self.user, self.device, permit, event, self.image,
             )

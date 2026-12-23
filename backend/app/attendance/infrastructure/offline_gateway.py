@@ -346,7 +346,11 @@ class SqlAlchemyOfflineAttendanceGateway:
         last_punch = get_last_punch_time(latest) if latest else None
         expected = parse_instant(payload["previous_at"]) if payload.get("previous_at") else None
         if last_punch != expected:
-            raise ValueError("Another punch changed the attendance sequence. HR review is required.")
+            raise ValueError(
+                "The attendance sequence is not ready for this punch. "
+                "Approve any earlier offline punch for this employee first; "
+                "if none remains, use the HR attendance correction process."
+            )
         if latest and ((latest.is_locked and payload["action"] != "clock_in") or (last_punch and event.captured_at <= last_punch)):
             raise ValueError("Attendance is locked or the capture time conflicts with existing punches.")
         day = latest.work_date if latest and not latest.clock_out_at and payload["action"] != "clock_in" else event.captured_at.astimezone(PH).date()
@@ -412,10 +416,20 @@ class SqlAlchemyOfflineAttendanceGateway:
                 actor_id=actor_id,
             ))
         await session.flush()
+        action = payload["action"]
+        if action in ("clock_in", "clock_out"):
+            timestamp_field = getattr(AttendanceModel, f"{action}_at")
+            event_metadata = AttendanceModel.punch_metadata[action]["offline_event_id"].as_string()
+        else:
+            timestamp_field = getattr(AttendanceModel, action)
+            event_metadata = AttendanceModel.punch_metadata["device_proofs"][action]["offline_event_id"].as_string()
         record = await session.scalar(select(AttendanceModel).where(
-                                      AttendanceModel.user_id == user.id, not_merged_source())
-                                      .order_by(AttendanceModel.clock_in_at.desc().nullslast()).limit(1))
+            AttendanceModel.user_id == user.id, not_merged_source(),
+            timestamp_field == event.captured_at, event_metadata == str(event.id),
+        ).limit(1))
         if record is None:
-            raise ValueError("The applied offline punch has no attendance record.")
+            raise ValueError("The applied offline punch could not be verified in an attendance record.")
+        if review is not None and record.record_status != "VALID":
+            raise ValueError("The attendance record is not valid. Resolve its existing attendance issues before approving this punch.")
         event.attendance_id = record.id
         event.status, event.reason, event.encrypted_photo = "ACCEPTED", None, None

@@ -1718,7 +1718,7 @@ class ClockAttendanceUseCase(BaseUseCase[ClockAttendanceOutputDTO]):
                 existing.approved_night_diff = night_differential_minutes / 60
 
                 # Merge the new metadata cleanly
-                current_meta = existing.punch_metadata or {}
+                current_meta = dict(existing.punch_metadata or {})
                 net_nonpayable_minutes = calculate_net_nonpayable_break_minutes(
                     existing,
                     break_rules,
