@@ -4,11 +4,13 @@ import type { AttendanceLocation } from '../lib/attendanceApi'
 import { searchUserByEmployeeCode } from '../lib/authApi'
 import type { UserSummary } from '../types/auth'
 import type { BreakResult, BreakType, ClockResult, LastAttendance } from '../types/attendance'
+import type { KioskLivenessCapture, KioskLivenessChallenge } from '../lib/faceBlinkDetection'
 
 export interface AttendanceClockTransport {
   identify: (code: string) => Promise<{ user: UserSummary; last_attendance: LastAttendance | null }>
-  clock: (file: File, userId: string, clockOut: boolean) => Promise<ClockResult>
-  break: (file: File, userId: string, action: BreakType) => Promise<BreakResult>
+  prepareLiveness: (userId: string, action: string) => Promise<KioskLivenessChallenge>
+  clock: (file: File, userId: string, clockOut: boolean, liveness: KioskLivenessCapture) => Promise<ClockResult>
+  break: (file: File, userId: string, action: BreakType, liveness: KioskLivenessCapture) => Promise<BreakResult>
 }
 
 export function useAttendanceClock(transport?: AttendanceClockTransport) {
@@ -74,6 +76,7 @@ export function useAttendanceClock(transport?: AttendanceClockTransport) {
     clockOutConfirmed = false,
     location?: AttendanceLocation,
     browserApproved = true,
+    liveness?: KioskLivenessCapture,
   ) {
     if (!verifiedUser) {
       setError('Please verify your employee number first.')
@@ -87,7 +90,7 @@ export function useAttendanceClock(transport?: AttendanceClockTransport) {
 
     try {
       const clockResult = transport
-        ? await transport.clock(file, verifiedUser.id, clockOutConfirmed)
+        ? await transport.clock(file, verifiedUser.id, clockOutConfirmed, liveness!)
         : await clockAttendance(
         file,
         verifiedUser.id,
@@ -112,7 +115,9 @@ export function useAttendanceClock(transport?: AttendanceClockTransport) {
     }
   }
 
-  async function recordBreak(file: File, breakType: BreakType, location?: AttendanceLocation) {
+  async function recordBreak(
+    file: File, breakType: BreakType, location?: AttendanceLocation, liveness?: KioskLivenessCapture,
+  ) {
     if (!verifiedUser) {
       setError('Please verify your employee number first.')
       return false
@@ -124,7 +129,7 @@ export function useAttendanceClock(transport?: AttendanceClockTransport) {
 
     try {
       const recordedBreak = transport
-        ? await transport.break(file, verifiedUser.id, breakType)
+        ? await transport.break(file, verifiedUser.id, breakType, liveness!)
         : await clockBreak(file, breakType, verifiedUser.id, location)
       setBreakResult(recordedBreak)
       if (!transport) {

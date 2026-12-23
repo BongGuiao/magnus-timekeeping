@@ -1,6 +1,8 @@
 import asyncio
 import base64
+import hashlib
 import io
+import json
 import os
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -24,7 +26,10 @@ from app.attendance.application.use_case import (
 from app.attendance.infrastructure.db_model import AttendanceModel
 from app.attendance.infrastructure.kiosk_models import KioskChallengeModel, KioskDeviceModel
 from app.attendance.infrastructure.kiosk_router import clock, record_break
-from app.attendance.infrastructure.kiosk_service import KioskService, clock_payload, current_user_company, payload_hash, validate_challenge
+from app.attendance.infrastructure.kiosk_service import (
+    KioskService, clock_payload, current_user_company, kiosk_punch_payload,
+    payload_hash, signed_punch_payload, validate_challenge,
+)
 from app.auth.infrastructure.db_model import UserModel
 from app.core.database import init_db_models
 from app.core.generics.uow import GenUnitOfWork
@@ -56,6 +61,34 @@ def device_key():
 def sign(private, message):
     r, s = decode_dss_signature(private.sign(message.encode(), ec.ECDSA(hashes.SHA256())))
     return b64(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+
+def liveness_submission(private, challenge):
+    required_blinks = challenge["required_blinks"]
+    interval = challenge["minimum_interval_ms"]
+    gesture = challenge["required_gesture"]
+    started = int(datetime.now(timezone.utc).timestamp() * 1000)
+    states = [gesture, "open"]
+    timestamps = [started, started + 10]
+    for blink in range(required_blinks):
+        closed_at = started + 20 + blink * (interval + 100)
+        states.extend(("closed", "open"))
+        timestamps.extend((closed_at, closed_at + 10))
+    images = [f"liveness-frame-{index}".encode() for index in range(len(states))]
+    evidence = json.dumps({
+        "frames": [
+            {"hash": hashlib.sha256(image).hexdigest(), "state": state, "captured_at": captured_at}
+            for image, state, captured_at in zip(images, states, timestamps)
+        ],
+        "required_blinks": required_blinks,
+        "minimum_interval_ms": interval,
+        "required_gesture": gesture,
+    }, separators=(",", ":"))
+    return (
+        [UploadFile(io.BytesIO(image), filename=f"face-{index}.jpg") for index, image in enumerate(images)],
+        evidence,
+        sign(private, signed_punch_payload(challenge["message"], evidence)),
+    )
 
 
 class KioskProofTests(unittest.IsolatedAsyncioTestCase):
@@ -147,15 +180,19 @@ class KioskProofTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_kiosk_route_fails_closed_before_attendance_processing(self):
         service = SimpleNamespace(
-            authorize=AsyncMock(side_effect=HTTPException(403, "Device not registered")),
+            authorize_punch=AsyncMock(side_effect=HTTPException(403, "Device not registered")),
             employee=AsyncMock(),
         )
         use_case = SimpleNamespace(execute=AsyncMock())
         with self.assertRaises(HTTPException):
             await clock(
                 request=Request({"type": "http", "headers": []}),
-                file=UploadFile(io.BytesIO(b"image"), filename="face.jpg"),
+                frames=[
+                    UploadFile(io.BytesIO(f"frame-{index}".encode()), filename=f"face-{index}.jpg")
+                    for index in range(6)
+                ],
                 user_id=uuid4(), action="clock_in", challenge_id=uuid4(), signature="x" * 86,
+                liveness="{}",
                 service=service, use_case=use_case, es_client=None,
             )
         use_case.execute.assert_not_awaited()
@@ -163,7 +200,7 @@ class KioskProofTests(unittest.IsolatedAsyncioTestCase):
     async def test_kiosk_routes_attribute_employee_and_station_separately(self):
         user_id = uuid4()
         service = SimpleNamespace(
-            authorize=AsyncMock(return_value=self.device), employee=AsyncMock(),
+            authorize_punch=AsyncMock(return_value=self.device), employee=AsyncMock(),
         )
         for action in ("clock_in", "clock_out", "first_break_out_at"):
             is_break = action == "first_break_out_at"
@@ -179,8 +216,12 @@ class KioskProofTests(unittest.IsolatedAsyncioTestCase):
                 endpoint = record_break if is_break else clock
                 await endpoint(
                     request=Request({"type": "http", "headers": []}),
-                    file=UploadFile(io.BytesIO(b"image"), filename="face.jpg"),
+                    frames=[
+                        UploadFile(io.BytesIO(f"frame-{index}".encode()), filename=f"face-{index}.jpg")
+                        for index in range(6)
+                    ],
                     user_id=user_id, action=action, challenge_id=uuid4(), signature="x" * 86,
+                    liveness="{}",
                     service=service, use_case=use_case, es_client=None,
                 )
             dto = use_case.execute.await_args.args[0]
@@ -191,6 +232,45 @@ class KioskProofTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(audit.await_args.kwargs["user_id"], user_id)
             self.assertEqual(audit.await_args.kwargs["action"], "CREATE" if action == "clock_in" else "UPDATE")
             self.assertEqual(audit.await_args.kwargs["after"]["kiosk_device_name"], self.device.device_name)
+
+    async def test_punch_requires_complete_server_challenged_liveness_sequence(self):
+        images = [f"frame-{index}".encode() for index in range(6)]
+        started = int(self.now.timestamp() * 1000)
+        states = ("look_left", "open", "closed", "open", "closed", "open")
+        timestamps = (
+            started, started + 20, started + 60, started + 100,
+            started + 650, started + 690,
+        )
+        evidence = json.dumps({
+            "frames": [
+                {"hash": hashlib.sha256(image).hexdigest(), "state": state, "captured_at": captured_at}
+                for image, state, captured_at in zip(images, states, timestamps)
+            ],
+            "required_blinks": 2,
+            "minimum_interval_ms": 450,
+            "required_gesture": "look_left",
+        }, separators=(",", ":"))
+        self.challenge.message += (
+            "\nLIVENESS_BLINKS=2\nLIVENESS_INTERVAL_MS=450\nLIVENESS_GESTURE=look_left"
+        )
+        challenge_payload = "payload"
+        self.challenge.payload_hash = payload_hash(challenge_payload)
+        signature = sign(self.private, signed_punch_payload(self.challenge.message, evidence))
+        with patch("app.attendance.infrastructure.kiosk_service.require_active_location", new_callable=AsyncMock):
+            result = await self.service.authorize_punch(
+                self.challenge.id, signature, "CLOCK", challenge_payload, evidence, images,
+            )
+        self.assertEqual(result.id, self.device.id)
+        self.challenge.consumed_at = None
+
+        self.session.get.side_effect = [self.challenge, self.device, self.challenge]
+        tampered = [*images]
+        tampered[-1] = b"replayed-video-frame"
+        with self.assertRaises(HTTPException) as rejected:
+            await self.service.authorize_punch(
+                self.challenge.id, signature, "CLOCK", challenge_payload, evidence, tampered,
+            )
+        self.assertEqual(rejected.exception.status_code, 403)
 
 
 TEST_DATABASE_URL = os.getenv("KIOSK_TEST_DATABASE_URL")
@@ -323,12 +403,16 @@ class KioskDatabaseTests(unittest.IsolatedAsyncioTestCase):
         use_case = ClockAttendanceUseCase(GenUnitOfWork(factory), face)
         with patch("app.attendance.infrastructure.kiosk_router.CeleryRecentAttendanceRefresher") as refresh:
             refresh.return_value.request_refresh = Mock()
-            challenge = await service.challenge(device_id, "CLOCK", payload_hash(clock_payload(user_id, "clock_in", b"image")))
+            challenge = await service.challenge(
+                device_id, "CLOCK", payload_hash(kiosk_punch_payload(user_id, "clock_in")),
+            )
+            frames, liveness, signature = liveness_submission(private, challenge)
             result = await clock(
                 request=Request({"type": "http", "headers": []}),
-                file=UploadFile(io.BytesIO(b"image"), filename="face.jpg"), user_id=user_id,
+                frames=frames, user_id=user_id,
                 action="clock_in", challenge_id=UUID(challenge["challenge_id"]),
-                signature=sign(private, challenge["message"]), service=service, use_case=use_case, es_client=None,
+                signature=signature, liveness=liveness,
+                service=service, use_case=use_case, es_client=None,
             )
         self.assertEqual(result.data.action, "clock_in")
         async with factory() as session:
@@ -350,12 +434,15 @@ class KioskDatabaseTests(unittest.IsolatedAsyncioTestCase):
             record.updated_by = uuid4()
         for action in ("first_break_out_at", "first_break_in_at"):
             with patch("app.attendance.infrastructure.kiosk_router.CeleryRecentAttendanceRefresher"):
-                challenge = await service.challenge(device_id, "BREAK", payload_hash(clock_payload(user_id, action, b"image")))
+                challenge = await service.challenge(
+                    device_id, "BREAK", payload_hash(kiosk_punch_payload(user_id, action)),
+                )
+                frames, liveness, signature = liveness_submission(private, challenge)
                 await record_break(
                     request=Request({"type": "http", "headers": []}),
-                    file=UploadFile(io.BytesIO(b"image"), filename="face.jpg"), user_id=user_id,
+                    frames=frames, user_id=user_id,
                     action=action, challenge_id=UUID(challenge["challenge_id"]),
-                    signature=sign(private, challenge["message"]), service=service,
+                    signature=signature, liveness=liveness, service=service,
                     use_case=RecordBreakUseCase(GenUnitOfWork(factory), face), es_client=None,
                 )
             async with factory() as session:
@@ -374,12 +461,16 @@ class KioskDatabaseTests(unittest.IsolatedAsyncioTestCase):
             device_record = await session.get(KioskDeviceModel, device_id)
             device_record.device_name = "Renamed station"
         with patch("app.attendance.infrastructure.kiosk_router.CeleryRecentAttendanceRefresher"):
-            challenge = await service.challenge(device_id, "CLOCK", payload_hash(clock_payload(user_id, "clock_out", b"image")))
+            challenge = await service.challenge(
+                device_id, "CLOCK", payload_hash(kiosk_punch_payload(user_id, "clock_out")),
+            )
+            frames, liveness, signature = liveness_submission(private, challenge)
             result = await clock(
                 request=Request({"type": "http", "headers": []}),
-                file=UploadFile(io.BytesIO(b"image"), filename="face.jpg"), user_id=user_id,
+                frames=frames, user_id=user_id,
                 action="clock_out", challenge_id=UUID(challenge["challenge_id"]),
-                signature=sign(private, challenge["message"]), service=service, use_case=use_case, es_client=None,
+                signature=signature, liveness=liveness,
+                service=service, use_case=use_case, es_client=None,
             )
         self.assertEqual(result.data.action, "clock_out")
         async with factory() as session:

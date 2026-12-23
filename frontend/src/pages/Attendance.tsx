@@ -238,11 +238,27 @@ export default function Attendance({ employeeName, onNavigate, onLoggedOut, kios
       const video = webcam.videoRef.current
       if (!video) throw new Error('The camera is not ready yet. Please try again.')
       setIsWaitingForBlink(true)
-      const { waitForEyeBlink } = await import('../lib/faceBlinkDetection')
-      await waitForEyeBlink(video, setBlinkStatus)
+      const { waitForEyeBlink, captureEyeBlinkSequence } = await import('../lib/faceBlinkDetection')
+      let image: File | null = null
+      let liveness
+      if (kiosk && verifiedUser) {
+        const action = pending.kind === 'attendance'
+          ? pending.clockOutConfirmed ? 'clock_out' : 'clock_in'
+          : breakTypesByLabel[pending.label]
+        const challenge = await kioskTransport!.prepareLiveness(verifiedUser.id, action)
+        const frames = await captureEyeBlinkSequence(
+          video, challenge.required_blinks, challenge.minimum_interval_ms,
+          challenge.required_gesture,
+          setBlinkStatus, undefined, undefined, () => webcam.capture(),
+        )
+        image = frames.at(-1)?.file ?? null
+        liveness = { challenge, frames }
+      } else {
+        await waitForEyeBlink(video, setBlinkStatus)
+        image = await webcam.capture()
+      }
       setIsWaitingForBlink(false)
       setBlinkStatus('')
-      const image = await webcam.capture()
       if (!image) return
 
       if (pending.kind === 'attendance') {
@@ -251,10 +267,11 @@ export default function Attendance({ employeeName, onNavigate, onLoggedOut, kios
           pending.clockOutConfirmed,
           location,
           kiosk,
+          liveness,
         )
         if (recordedAttendance) setAttendanceSuccess(recordedAttendance)
       } else {
-        await recordBreak(image, breakTypesByLabel[pending.label], location)
+        await recordBreak(image, breakTypesByLabel[pending.label], location, liveness)
       }
     } catch (captureError) {
       reportError(captureError instanceof Error ? captureError.message : 'Face capture failed. Please try again.')

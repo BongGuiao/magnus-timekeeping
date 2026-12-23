@@ -27,12 +27,21 @@ function face(score, count = 1) {
   }
 }
 
-async function detector({ failLoad = false, checkFraming } = {}) {
+function posedFace(score, nosePosition) {
+  const result = face(score)
+  result.faceLandmarks[0] = Array.from({ length: 455 }, () => ({ x: 0.5, y: 0.5 }))
+  result.faceLandmarks[0][234].x = 0.2
+  result.faceLandmarks[0][454].x = 0.8
+  result.faceLandmarks[0][1].x = 0.2 + nosePosition * 0.6
+  return result
+}
+
+async function detector({ failLoad = false, checkFraming, liveness } = {}) {
   let frame
   let timeout
   let result
   const detector = { detectForVideo: () => result }
-  const { waitForEyeBlink } = load('lib\\faceBlinkDetection.ts', {
+  const { waitForEyeBlink, captureEyeBlinkSequence } = load('lib\\faceBlinkDetection.ts', {
     require: () => ({
       FilesetResolver: { forVisionTasks: async () => {
         if (failLoad) throw new Error('offline')
@@ -51,7 +60,13 @@ async function detector({ failLoad = false, checkFraming } = {}) {
   })
   const controller = new AbortController()
   let settled = false
-  const pending = waitForEyeBlink({ readyState: 2 }, () => {}, controller.signal, checkFraming)
+  let captureIndex = 0
+  const pending = liveness
+    ? captureEyeBlinkSequence(
+      { readyState: 2 }, 2, 450, 'look_left', () => {}, controller.signal, checkFraming,
+      async () => new File([`frame-${captureIndex++}`], `frame-${captureIndex}.jpg`, { type: 'image/jpeg' }),
+    )
+    : waitForEyeBlink({ readyState: 2 }, () => {}, controller.signal, checkFraming)
     .then(() => { settled = true })
   // Allow model-loading promises to settle before driving video frames.
   for (let i = 0; i < 10; i++) await Promise.resolve()
@@ -63,6 +78,7 @@ async function detector({ failLoad = false, checkFraming } = {}) {
     hasFrame: () => Boolean(frame),
     tick: (next) => { result = next; frame(timestamp); timestamp += 100 },
     timeout: () => timeout(),
+    result: pending,
   }
 }
 
@@ -98,6 +114,24 @@ test('losing the face resets an incomplete blink', async () => {
   d.tick(face(0.9))
   d.tick(face(0.1))
   await d.pending
+})
+
+test('kiosk challenge requires the issued head turn and multiple spaced blinks', async () => {
+  const d = await detector({ liveness: true })
+  d.tick(posedFace(0.1, 0.5))
+  assert.equal(d.settled(), false)
+  d.tick(posedFace(0.1, 0.3))
+  d.tick(posedFace(0.1, 0.5))
+  d.tick(posedFace(0.9, 0.5))
+  d.tick(posedFace(0.1, 0.5))
+  d.tick(posedFace(0.1, 0.5))
+  d.tick(posedFace(0.1, 0.5))
+  d.tick(posedFace(0.1, 0.5))
+  d.tick(posedFace(0.1, 0.5))
+  d.tick(posedFace(0.9, 0.5))
+  d.tick(posedFace(0.1, 0.5))
+  const frames = await d.result
+  assert.equal(frames.map((frame) => frame.state).join(','), 'look_left,open,closed,open,closed,open')
 })
 
 test('multiple faces reject the capture', async () => {

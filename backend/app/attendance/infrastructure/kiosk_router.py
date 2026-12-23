@@ -21,7 +21,10 @@ from app.attendance.infrastructure.clock_policy import get_client_ip
 from app.attendance.infrastructure.clock_router import ClockResponseSchema, BreakResponseSchema, _read_face_image
 from app.attendance.infrastructure.dependencies import get_clock_attendance_use_case, get_last_attendance_use_case, get_record_break_use_case
 from app.attendance.infrastructure.kiosk_models import KioskDeviceModel
-from app.attendance.infrastructure.kiosk_service import KioskService, clock_payload, current_user_company, require_active_location
+from app.attendance.infrastructure.kiosk_service import (
+    MAX_LIVENESS_FRAMES, KioskService, current_user_company, kiosk_punch_payload,
+    require_active_location,
+)
 from app.attendance.infrastructure.overtime_adapters import CeleryRecentAttendanceRefresher
 from app.core.generics.mapper import GenericMapper, ResponseEnvelope
 from app.core.generics.uow import GenUnitOfWork, get_unit_of_work
@@ -107,17 +110,23 @@ async def identify(
 @router.post("/clock", response_model=ResponseEnvelope[ClockResponseSchema], status_code=201)
 async def clock(
     request: Request,
-    file: UploadFile = File(...),
+    frames: list[UploadFile] = File(...),
     user_id: UUID = Form(...),
     action: Literal["clock_in", "clock_out"] = Form(...),
     challenge_id: UUID = Form(...),
     signature: str = Form(..., min_length=86, max_length=86),
+    liveness: str = Form(..., max_length=5000),
     service: KioskService = Depends(get_kiosk_service),
     use_case: ClockAttendanceUseCase = Depends(get_clock_attendance_use_case),
     es_client: AsyncElasticsearch | None = Depends(get_audit_es_client),
 ):
-    image = await _read_face_image(file)
-    device = await service.authorize(challenge_id, signature, "CLOCK", clock_payload(user_id, action, image))
+    if not 6 <= len(frames) <= MAX_LIVENESS_FRAMES:
+        raise HTTPException(422, "A complete kiosk liveness frame sequence is required.")
+    frame_images = [await _read_face_image(frame) for frame in frames]
+    image = frame_images[-1]
+    device = await service.authorize_punch(
+        challenge_id, signature, "CLOCK", kiosk_punch_payload(user_id, action), liveness, frame_images,
+    )
     await service.employee(device, user_id=user_id)
     result = await use_case.execute(ClockAttendanceInputDTO(
         user_id=user_id, image_bytes=image, requested_action=action,
@@ -129,7 +138,8 @@ async def clock(
         },
         punch_metadata={
             "kiosk_device_id": str(device.id), "kiosk_device_name": device.device_name,
-            "performed_by": str(user_id),
+            "performed_by": str(user_id), "liveness_verified": True,
+            "liveness_challenge_id": str(challenge_id),
         },
     ))
     await to_thread.run_sync(CeleryRecentAttendanceRefresher().request_refresh, user_id)
@@ -146,7 +156,7 @@ async def clock(
 @router.post("/break", response_model=ResponseEnvelope[BreakResponseSchema], status_code=201)
 async def record_break(
     request: Request,
-    file: UploadFile = File(...),
+    frames: list[UploadFile] = File(...),
     user_id: UUID = Form(...),
     action: Literal[
         "first_break_out_at", "first_break_in_at", "meal_break_out_at", "meal_break_in_at",
@@ -154,12 +164,18 @@ async def record_break(
     ] = Form(...),
     challenge_id: UUID = Form(...),
     signature: str = Form(..., min_length=86, max_length=86),
+    liveness: str = Form(..., max_length=5000),
     service: KioskService = Depends(get_kiosk_service),
     use_case: RecordBreakUseCase = Depends(get_record_break_use_case),
     es_client: AsyncElasticsearch | None = Depends(get_audit_es_client),
 ):
-    image = await _read_face_image(file)
-    device = await service.authorize(challenge_id, signature, "BREAK", clock_payload(user_id, action, image))
+    if not 6 <= len(frames) <= MAX_LIVENESS_FRAMES:
+        raise HTTPException(422, "A complete kiosk liveness frame sequence is required.")
+    frame_images = [await _read_face_image(frame) for frame in frames]
+    image = frame_images[-1]
+    device = await service.authorize_punch(
+        challenge_id, signature, "BREAK", kiosk_punch_payload(user_id, action), liveness, frame_images,
+    )
     await service.employee(device, user_id=user_id)
     result = await use_case.execute(RecordBreakInputDTO(
         user_id=user_id, image_bytes=image, break_type=action, actor_id=user_id,
@@ -167,6 +183,7 @@ async def record_break(
         punch_metadata={
             "channel": "kiosk", "kiosk_device_id": str(device.id), "client_ip": get_client_ip(request),
             "kiosk_device_name": device.device_name, "performed_by": str(user_id),
+            "liveness_verified": True, "liveness_challenge_id": str(challenge_id),
         },
     ))
     await to_thread.run_sync(CeleryRecentAttendanceRefresher().request_refresh, user_id)
