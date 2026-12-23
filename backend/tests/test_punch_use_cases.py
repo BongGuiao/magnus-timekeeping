@@ -218,7 +218,8 @@ class DeviceChallengeTests(unittest.IsolatedAsyncioTestCase):
         message = challenge_message(
             uuid4(), "nonce|1|450|", uuid4(), "CLOCK", now + timedelta(seconds=90),
         )
-        started = int(now.timestamp() * 1000)
+        # The phone clock is ten minutes slow; that must not block a punch.
+        started = int((now - timedelta(minutes=10)).timestamp() * 1000)
         frames = [f"frame-{index}".encode() for index in range(3)]
         states = ("open", "closed", "open")
         timestamps = (started, started + 450, started + 650)
@@ -235,20 +236,21 @@ class DeviceChallengeTests(unittest.IsolatedAsyncioTestCase):
             "minimum_interval_ms": 450,
             "required_gestures": [],
         })
-        metrics = [
-            {"nose_position": 0.55, "eye_ratio": 0.28},
-            {"nose_position": 0.55, "eye_ratio": 0.18},
-            {"nose_position": 0.55, "eye_ratio": 0.28},
-            {"nose_position": 0.55, "eye_ratio": 0.18},
-            {"nose_position": 0.55, "eye_ratio": 0.28},
-        ]
-        with patch(
-            "app.filemaintenance.devices.application.device_proof.extract_liveness_metrics",
-            side_effect=metrics,
-        ):
-            validate_liveness_evidence(message, evidence, frames, now)
+        def validate(*ratios):
+            with patch(
+                "app.filemaintenance.devices.application.device_proof.extract_liveness_metrics",
+                side_effect=[{"nose_position": 0.55, "eye_ratio": ratio} for ratio in ratios],
+            ):
+                validate_liveness_evidence(message, evidence, frames)
+
+        validate(0.28, 0.18, 0.28)
+        # Naturally narrow eyes are below any workable fixed "open" threshold.
+        validate(0.20, 0.14, 0.19)
+        for ratios in ((0.28, 0.28, 0.28), (0.20, 0.19, 0.20), (0.28, 0.18, 0.18)):
+            with self.subTest(ratios=ratios), self.assertRaisesRegex(ValueError, "blink was not detected"):
+                validate(*ratios)
         with self.assertRaisesRegex(ValueError, "modified or reused"):
-            validate_liveness_evidence(message, evidence, [*frames[:-1], b"replayed"], now)
+            validate_liveness_evidence(message, evidence, [*frames[:-1], b"replayed"])
 
     async def test_employees_can_only_request_challenges_for_themselves_but_admins_for_anyone(self):
         me, someone_else = uuid4(), uuid4()

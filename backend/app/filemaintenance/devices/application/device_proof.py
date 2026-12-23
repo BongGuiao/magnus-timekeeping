@@ -24,6 +24,7 @@ from app.filemaintenance.devices.infrastructure.db_model import (
 ChallengeAction = Literal["CLOCK", "BREAK"]
 CHALLENGE_LIFETIME = timedelta(seconds=90)
 LIVENESS_BLINKS = (1,)
+CLOSED_EYE_MAX_RATIO = 0.85
 LIVENESS_INTERVALS_MS = (450, 550, 650, 750)
 LIVENESS_GESTURES = ("look_left", "look_right")
 LIVENESS_GESTURE_COUNTS = (0,)
@@ -54,7 +55,7 @@ def challenge_liveness(message: str) -> tuple[int, int, list[str]]:
         raise ValueError("Mobile liveness challenge is invalid.") from error
 
 
-def validate_liveness_evidence(message: str, evidence_json: str, frames: list[bytes], now: datetime) -> None:
+def validate_liveness_evidence(message: str, evidence_json: str, frames: list[bytes]) -> None:
     required_blinks, interval_ms, gestures = challenge_liveness(message)
     try:
         evidence = json.loads(evidence_json)
@@ -90,11 +91,8 @@ def validate_liveness_evidence(message: str, evidence_json: str, frames: list[by
         or timestamps[-1] - timestamps[0] > 20_000
     ):
         raise ValueError("Mobile liveness frame timing is invalid.")
-    expires = message.splitlines()[-4]
-    started_at = (int(expires) - int(CHALLENGE_LIFETIME.total_seconds())) * 1000
-    now_ms = int(now.timestamp() * 1000)
-    if timestamps[0] < started_at - 2_000 or timestamps[-1] > now_ms + 2_000:
-        raise ValueError("Mobile liveness capture is stale or outside the challenge.")
+    # Phone clocks can be wrong, so only relative timing is checked here. Freshness is
+    # enforced by the single-use challenge and its server-side expiry.
     closed_at = [
         timestamps[len(gestures) + 1 + blink * 2]
         for blink in range(required_blinks)
@@ -103,11 +101,18 @@ def validate_liveness_evidence(message: str, evidence_json: str, frames: list[by
         raise ValueError("Mobile blinks did not satisfy the issued challenge timing.")
 
     metrics = [extract_liveness_metrics(frame) for frame in frames]
-    for index, state in enumerate(expected):
-        if state == "closed" and metrics[index]["eye_ratio"] > 0.21:
-            raise ValueError("A closed-eye frame was not detected.")
-        if state == "open" and metrics[index]["eye_ratio"] < 0.23:
-            raise ValueError("An open-eye frame was not detected.")
+    # Natural eye openness varies too much between people for one fixed threshold,
+    # so each closed frame is compared with the same person's open frames.
+    open_ratio = min(
+        metric["eye_ratio"] for metric, state in zip(metrics, expected) if state == "open"
+    )
+    if any(
+        metric["eye_ratio"] > open_ratio * CLOSED_EYE_MAX_RATIO
+        for metric, state in zip(metrics, expected) if state == "closed"
+    ):
+        raise ValueError(
+            "A blink was not detected. Close your eyes for one second when asked, then open them."
+        )
 
 
 def _decode_base64url(value: str) -> bytes:
@@ -424,7 +429,7 @@ async def consume_device_challenge(
             challenge.expires_at,
         )
         if liveness_json is not None:
-            validate_liveness_evidence(message_text, liveness_json, frame_images or [], now)
+            validate_liveness_evidence(message_text, liveness_json, frame_images or [])
             signed_message = f"{message_text}\n{liveness_json}".encode("utf-8")
         else:
             signed_message = message_text.encode("utf-8")
