@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 OFFLINE_LIFETIME = timedelta(hours=24)
+CLOCK_TOLERANCE = timedelta(minutes=2)
 OFFLINE_ACTIONS = (
     "clock_in", "clock_out",
     "first_break_out_at", "first_break_in_at",
@@ -37,7 +38,7 @@ def validate_capture(payload: dict, permit: dict, received_at: datetime) -> None
     captured_at = parse_instant(payload["captured_at"])
     if not parse_instant(permit["issued_at"]) <= captured_at < parse_instant(permit["expires_at"]):
         raise ValueError("The offline authorization was not valid at capture time.")
-    if captured_at > received_at + timedelta(minutes=2):
+    if captured_at > received_at + CLOCK_TOLERANCE:
         raise ValueError("The offline punch is in the future.")
     gps_at = parse_instant(payload["gps_at"])
     if abs((captured_at - gps_at).total_seconds()) > 60:
@@ -53,6 +54,19 @@ def validate_capture(payload: dict, permit: dict, received_at: datetime) -> None
         raise ValueError("Unknown offline attendance action.")
     if not isinstance(payload.get("sequence"), int) or payload["sequence"] < 1:
         raise ValueError("Offline event sequence must be positive.")
+
+
+def capture_time_source(payload: dict, received_at: datetime) -> str | None:
+    """What vouches for the capture time, or None when only the unverified phone clock does.
+
+    Phones lose their own reference when the app restarts or the device sleeps, but prompt
+    receipt lets the server clock confirm the time independently.
+    """
+    if payload.get("clock_trusted") is True:
+        return "device"
+    if abs(received_at - parse_instant(payload["captured_at"])) <= CLOCK_TOLERANCE:
+        return "server_receipt"
+    return None
 
 
 def distance_meters(latitude: float, longitude: float, other_latitude: float, other_longitude: float) -> float:

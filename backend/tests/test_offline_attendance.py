@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 from app.attendance.domain.offline import (
-    OFFLINE_LIFETIME, circle_contains, event_message, fingerprint, validate_capture,
+    OFFLINE_LIFETIME, capture_time_source, circle_contains, event_message, fingerprint, validate_capture,
 )
 from app.attendance.infrastructure.offline_gateway import (
     SqlAlchemyOfflineAttendanceGateway, TransactionAttendanceUow, photo_cipher, snapshot_json,
@@ -53,6 +53,18 @@ class OfflinePolicyTests(unittest.TestCase):
         ):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 validate_capture({**self.payload, **changes}, self.permit, self.now)
+
+    def test_prompt_receipt_verifies_the_time_when_the_phone_reference_is_lost(self):
+        lost = {**self.payload, "clock_trusted": False}
+        for delay, expected in (
+            (timedelta(seconds=54), "server_receipt"), (timedelta(minutes=2), "server_receipt"),
+            (timedelta(minutes=-2), "server_receipt"),
+            (timedelta(minutes=2, seconds=1), None), (timedelta(minutes=-2, seconds=-1), None),
+        ):
+            with self.subTest(delay=delay):
+                self.assertEqual(capture_time_source(lost, self.now + delay), expected)
+        self.assertEqual(
+            capture_time_source({**lost, "clock_trusted": True}, self.now + timedelta(hours=5)), "device")
 
     def test_circle_gps_uncertainty_and_max_accuracy_are_enforced(self):
         fence = {"shape": "CIRCLE", "latitude": 14.6, "longitude": 121,
@@ -685,7 +697,7 @@ class OfflineIngestionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_revoked_device_and_lost_clock_reference_require_review_before_punching(self):
         permit = self.session.permits[self.permit_id]
-        event = OfflinePunchEventModel(id=uuid4(), payload=self.payload)
+        event = OfflinePunchEventModel(id=uuid4(), payload=self.payload, received_at=datetime.now(timezone.utc))
         self.device.registration_status = "REVOKED"
         with self.assertRaisesRegex(ValueError, "eligibility changed"):
             await SqlAlchemyOfflineAttendanceGateway._apply(
@@ -693,7 +705,17 @@ class OfflineIngestionTests(unittest.IsolatedAsyncioTestCase):
             )
         self.device.registration_status = "APPROVED"
         event.payload = {**self.payload, "clock_trusted": False}
+        captured_at = datetime.fromisoformat(self.payload["captured_at"])
+        event.received_at = captured_at + timedelta(minutes=30)
         with self.assertRaisesRegex(ValueError, "time reference"):
+            await SqlAlchemyOfflineAttendanceGateway._apply(
+                self.gateway, self.session, self.user, self.device, permit, event, self.image,
+            )
+        # Received promptly, the punch gets past the clock check to the next one.
+        event.received_at = captured_at + timedelta(seconds=54)
+        permit.snapshot["geofences"] = []
+        self.gateway._policy = AsyncMock(return_value=[{"changed": True}])
+        with self.assertRaisesRegex(ValueError, "location rules changed"):
             await SqlAlchemyOfflineAttendanceGateway._apply(
                 self.gateway, self.session, self.user, self.device, permit, event, self.image,
             )

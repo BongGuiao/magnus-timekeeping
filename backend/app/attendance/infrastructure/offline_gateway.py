@@ -26,7 +26,7 @@ from app.attendance.application.use_case import (
 from app.attendance.domain.authorized_sites import build_authorized_sites
 from app.attendance.domain.exceptions import ConflictError, PermissionDeniedError, RecordNotFoundError
 from app.attendance.domain.offline import (
-    OFFLINE_LIFETIME, circle_contains, event_message, fingerprint,
+    OFFLINE_LIFETIME, capture_time_source, circle_contains, event_message, fingerprint,
     parse_instant, validate_capture,
 )
 from app.attendance.infrastructure.authorized_location_repository import SqlAlchemyAuthorizedLocationRepository
@@ -331,7 +331,8 @@ class SqlAlchemyOfflineAttendanceGateway:
         payload = event.payload
         if not self._approved(user, device):
             raise ValueError("Employee/device eligibility changed. HR review is required.")
-        if payload.get("clock_trusted") is not True and review is None:
+        time_source = capture_time_source(payload, event.received_at)
+        if time_source is None and review is None:
             raise ValueError("The device clock changed or its time reference was lost. HR review is required.")
         if fingerprint(await self._policy(session, user.employee_id, event.captured_at)) != fingerprint(permit.snapshot["geofences"]):
             raise ValueError("Authorized location rules changed. HR review is required.")
@@ -388,6 +389,7 @@ class SqlAlchemyOfflineAttendanceGateway:
         metadata: dict[str, Any] = {
             "offline_event_id": str(event.id), "captured_at": event.captured_at.isoformat(),
             "received_at": event.received_at.isoformat(), "device_uuid": device.device_uuid,
+            "capture_time_source": time_source or "reviewer",
         }
         actor_id = None
         if review is not None:

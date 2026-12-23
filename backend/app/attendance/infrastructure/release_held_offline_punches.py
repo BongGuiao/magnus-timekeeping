@@ -1,4 +1,4 @@
-"""One-time recovery for offline punches held by the December 23, 2026 liveness change.
+"""Recovery for offline punches held by the December 23, 2026 liveness change or a lost phone clock.
 
 Each held punch goes through the automatic checks it would normally have had on sync.
 Punches that fail stay in HR review with the actual reason. Nothing is saved without --apply.
@@ -12,7 +12,7 @@ from collections import Counter
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.attendance.application.use_case import lock_attendance_user
 from app.attendance.domain.offline import validate_capture
@@ -27,7 +27,10 @@ from app.core.database import init_db_models
 from app.core.generics.uow import GenUnitOfWork, get_unit_of_work
 from app.filemaintenance.employees.infrastructure.db_model import EmployeeModel
 
-HELD_REASON = "Offline multi-frame liveness verification is unavailable."
+HELD_REASONS = (
+    "Offline multi-frame liveness verification is unavailable.",
+    "The device clock changed or its time reference was lost.",
+)
 
 
 @dataclass(frozen=True)
@@ -38,17 +41,17 @@ class ReleaseResult:
     reason: str | None
 
 
-def held_events(reason_prefix: str):
+def held_events():
     return (
         OfflinePunchEventModel.status == "NEEDS_REVIEW",
         OfflinePunchEventModel.reviewed_at.is_(None),
-        OfflinePunchEventModel.reason.startswith(reason_prefix),
+        or_(*(OfflinePunchEventModel.reason.startswith(reason) for reason in HELD_REASONS)),
     )
 
 
 async def release_employee(
     uow: GenUnitOfWork, gateway: SqlAlchemyOfflineAttendanceGateway, user_id: UUID,
-    *, apply: bool, reason_prefix: str = HELD_REASON,
+    *, apply: bool,
 ) -> list[ReleaseResult]:
     """Processes one employee's punches, oldest first, in a single transaction."""
     results = []
@@ -58,7 +61,7 @@ async def release_employee(
         await lock_attendance_user(session, user_id, user.employee_id)
         events = (await session.scalars(
             select(OfflinePunchEventModel)
-            .where(OfflinePunchEventModel.user_id == user_id, *held_events(reason_prefix))
+            .where(OfflinePunchEventModel.user_id == user_id, *held_events())
             .order_by(OfflinePunchEventModel.captured_at, OfflinePunchEventModel.sequence)
             .with_for_update()
         )).all()
@@ -87,14 +90,14 @@ async def release_employee(
     return results
 
 
-async def main(apply: bool, reason_prefix: str = HELD_REASON) -> None:
+async def main(apply: bool) -> None:
     init_db_models()
     async with get_unit_of_work() as uow:
         employees = (await uow.session.execute(
             select(OfflinePunchEventModel.user_id, EmployeeModel.employee_no)
             .join(UserModel, UserModel.id == OfflinePunchEventModel.user_id)
             .outerjoin(EmployeeModel, EmployeeModel.id == UserModel.employee_id)
-            .where(*held_events(reason_prefix)).distinct().order_by(EmployeeModel.employee_no)
+            .where(*held_events()).distinct().order_by(EmployeeModel.employee_no)
         )).all()
 
     print("APPLYING CHANGES" if apply else "PREVIEW ONLY - nothing will be saved")
@@ -102,9 +105,7 @@ async def main(apply: bool, reason_prefix: str = HELD_REASON) -> None:
     for user_id, employee_no in employees:
         gateway = SqlAlchemyOfflineAttendanceGateway(get_unit_of_work(), face_recognition_service)
         try:
-            results = await release_employee(
-                get_unit_of_work(), gateway, user_id, apply=apply, reason_prefix=reason_prefix,
-            )
+            results = await release_employee(get_unit_of_work(), gateway, user_id, apply=apply)
         except Exception as error:
             # One employee's unexpected failure rolls back only that employee.
             totals["errors (unchanged)"] += 1
