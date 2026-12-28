@@ -26,8 +26,8 @@ from app.attendance.application.use_case import (
 from app.attendance.domain.authorized_sites import build_authorized_sites
 from app.attendance.domain.exceptions import ConflictError, PermissionDeniedError, RecordNotFoundError
 from app.attendance.domain.offline import (
-    OFFLINE_LIFETIME, capture_time_source, circle_contains, event_message, fingerprint,
-    parse_instant, validate_capture,
+    OFFLINE_LIFETIME, EarlierPunch, capture_time_source, circle_contains, event_message, fingerprint,
+    parse_instant, sequence_problem, validate_capture,
 )
 from app.attendance.infrastructure.authorized_location_repository import SqlAlchemyAuthorizedLocationRepository
 from app.attendance.infrastructure.db_model import AttendanceModel
@@ -347,11 +347,22 @@ class SqlAlchemyOfflineAttendanceGateway:
         last_punch = get_last_punch_time(latest) if latest else None
         expected = parse_instant(payload["previous_at"]) if payload.get("previous_at") else None
         if last_punch != expected:
-            raise ValueError(
-                "The attendance sequence is not ready for this punch. "
-                "Approve any earlier offline punch for this employee first; "
-                "if none remains, use the HR attendance correction process."
-            )
+            earlier = (await session.scalars(
+                select(OfflinePunchEventModel).where(
+                    OfflinePunchEventModel.permit_id == permit.id,
+                    OfflinePunchEventModel.sequence < payload["sequence"],
+                ).order_by(OfflinePunchEventModel.sequence)
+            )).all()
+            problem = sequence_problem(expected, last_punch, permit.snapshot, [
+                EarlierPunch(
+                    action=item.payload["action"], captured_at=item.captured_at,
+                    accepted=item.status == "ACCEPTED",
+                    awaiting_review=item.status == "NEEDS_REVIEW" and item.reviewed_at is None,
+                )
+                for item in earlier
+            ])
+            if problem:
+                raise ValueError(problem)
         if latest and ((latest.is_locked and payload["action"] != "clock_in") or (last_punch and event.captured_at <= last_punch)):
             raise ValueError("Attendance is locked or the capture time conflicts with existing punches.")
         day = latest.work_date if latest and not latest.clock_out_at and payload["action"] != "clock_in" else event.captured_at.astimezone(PH).date()

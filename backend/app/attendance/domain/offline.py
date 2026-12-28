@@ -1,8 +1,11 @@
 import hashlib
 import json
 import math
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 OFFLINE_LIFETIME = timedelta(hours=24)
 CLOCK_TOLERANCE = timedelta(minutes=2)
@@ -12,6 +15,10 @@ OFFLINE_ACTIONS = (
     "meal_break_out_at", "meal_break_in_at",
     "second_break_out_at", "second_break_in_at",
     "ot_break_out_at", "ot_break_in_at",
+)
+
+OFFLINE_PUNCH_FIELDS = tuple(
+    action if action.endswith("_at") else f"{action}_at" for action in OFFLINE_ACTIONS
 )
 
 
@@ -67,6 +74,63 @@ def capture_time_source(payload: dict, received_at: datetime) -> str | None:
     if abs(received_at - parse_instant(payload["captured_at"])) <= CLOCK_TOLERANCE:
         return "server_receipt"
     return None
+
+
+@dataclass(frozen=True)
+class EarlierPunch:
+    """A punch the phone captured earlier under the same offline authorization."""
+
+    action: str
+    captured_at: datetime
+    accepted: bool
+    awaiting_review: bool
+
+
+def snapshot_last_punch(permit: dict) -> datetime | None:
+    last = permit.get("last_attendance") or {}
+    punches = [parse_instant(last[field]) for field in OFFLINE_PUNCH_FIELDS if last.get(field)]
+    return max(punches) if punches else None
+
+
+def sequence_problem(
+    previous_at: datetime | None,
+    last_server_punch: datetime | None,
+    permit: dict,
+    earlier: Sequence[EarlierPunch],
+) -> str | None:
+    """Why a punch cannot be applied in order, or None when it can.
+
+    The phone knows every punch up to its authorization plus its own captures, so only a
+    newer server punch is a conflict. The phone's last attendance may be a day without
+    punches, such as an absence, while the server's last punch is from an older day.
+    """
+    known_to_phone = earlier[-1].captured_at if earlier else snapshot_last_punch(permit)
+    if previous_at != known_to_phone:
+        return (
+            "The attendance sequence is not ready for this punch. "
+            "Approve any earlier offline punch for this employee first; "
+            "if none remains, use the HR attendance correction process."
+        )
+    waiting = next((punch for punch in earlier if punch.awaiting_review), None)
+    if waiting is not None:
+        action = waiting.action.removesuffix("_at").replace("_", " ")
+        return (
+            f"Review this employee's earlier offline {action} "
+            f"({_ph_text(waiting.captured_at)}) first, then approve this punch."
+        )
+    known_until = max(
+        [parse_instant(permit["issued_at"]), *(punch.captured_at for punch in earlier if punch.accepted)]
+    )
+    if last_server_punch is not None and last_server_punch > known_until:
+        return (
+            f"Another punch was recorded at {_ph_text(last_server_punch)}, after this phone last synced. "
+            "Check that punch, then use the HR attendance correction process if the times need changing."
+        )
+    return None
+
+
+def _ph_text(value: datetime) -> str:
+    return value.astimezone(ZoneInfo("Asia/Manila")).strftime("%b %d, %Y %I:%M %p")
 
 
 def distance_meters(latitude: float, longitude: float, other_latitude: float, other_longitude: float) -> float:

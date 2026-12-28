@@ -13,7 +13,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 from app.attendance.domain.offline import (
-    OFFLINE_LIFETIME, capture_time_source, circle_contains, event_message, fingerprint, validate_capture,
+    OFFLINE_LIFETIME, EarlierPunch, capture_time_source, circle_contains, event_message, fingerprint,
+    sequence_problem, validate_capture,
 )
 from app.attendance.infrastructure.offline_gateway import (
     SqlAlchemyOfflineAttendanceGateway, TransactionAttendanceUow, photo_cipher, snapshot_json,
@@ -82,6 +83,49 @@ class OfflinePolicyTests(unittest.TestCase):
         self.assertEqual(snapshot_json({"start": self.now})["start"], "2026-10-30T01:00:00+00:00")
 
 
+class OfflineSequenceTests(unittest.TestCase):
+    def setUp(self):
+        self.issued = datetime(2026, 12, 28, 0, 24, tzinfo=timezone.utc)
+        self.permit = {"issued_at": self.issued.isoformat(), "last_attendance": None}
+        self.captured = self.issued + timedelta(minutes=4)
+
+    def earlier(self, accepted=False, awaiting_review=False):
+        return EarlierPunch("clock_out", self.captured, accepted, awaiting_review)
+
+    def test_a_day_without_punches_does_not_block_the_next_punch(self):
+        # Employee 0788: absent December 26, last punched out December 24 at 5:30 PM.
+        self.permit["last_attendance"] = {"work_date": "2026-12-26", "clock_in_at": None, "clock_out_at": None}
+        last = datetime(2026, 12, 24, 9, 30, 40, tzinfo=timezone.utc)
+        self.assertIsNone(sequence_problem(None, last, self.permit, []))
+
+    def test_corrected_times_given_to_the_phone_do_not_block_the_next_punch(self):
+        corrected = self.issued - timedelta(hours=15)
+        self.permit["last_attendance"] = {
+            "clock_in_at": (corrected - timedelta(hours=9)).isoformat(), "clock_out_at": corrected.isoformat(),
+        }
+        self.assertIsNone(sequence_problem(corrected, corrected - timedelta(hours=9), self.permit, []))
+
+    def test_a_server_punch_the_phone_did_not_know_about_blocks(self):
+        newer = self.issued + timedelta(minutes=2)
+        self.assertIn("08:26 AM", sequence_problem(None, newer, self.permit, []))
+        self.assertIn("after this phone last synced", sequence_problem(
+            self.captured, self.captured + timedelta(minutes=1), self.permit, [self.earlier(accepted=True)],
+        ))
+
+    def test_an_earlier_pending_punch_is_named_and_must_be_reviewed_first(self):
+        problem = sequence_problem(self.captured, None, self.permit, [self.earlier(awaiting_review=True)])
+        self.assertIn("earlier offline clock out (Dec 28, 2026 08:28 AM) first", problem)
+
+    def test_accepted_or_disapproved_earlier_punches_let_the_next_one_continue(self):
+        old = self.issued - timedelta(days=1)
+        self.assertIsNone(sequence_problem(
+            self.captured, self.captured, self.permit, [self.earlier(accepted=True)]))
+        self.assertIsNone(sequence_problem(self.captured, old, self.permit, [self.earlier()]))
+
+    def test_a_missing_earlier_punch_blocks(self):
+        self.assertIn("sequence is not ready", sequence_problem(self.captured, None, self.permit, []))
+
+
 class FakeSession:
     def __init__(self):
         self.events = {}
@@ -89,6 +133,7 @@ class FakeSession:
         self.pending = []
         self.flush = AsyncMock()
         self.scalar = AsyncMock(return_value=None)
+        self.scalars = AsyncMock(return_value=SimpleNamespace(all=lambda: []))
         self.commit = AsyncMock()
         self.rollback = AsyncMock()
         self.close = AsyncMock()
@@ -727,14 +772,14 @@ class OfflineIngestionTests(unittest.IsolatedAsyncioTestCase):
                  "radius_meters": 100, "maximum_gps_accuracy_meters": 30}
         permit.snapshot["geofences"] = [fence]
         self.gateway._policy = AsyncMock(return_value=[fence])
-        previous = datetime.now(timezone.utc) - timedelta(hours=2)
+        previous = datetime.now(timezone.utc) - timedelta(minutes=30)
         latest = SimpleNamespace(**{field: None for field in PUNCH_FIELDS})
         latest.clock_in_at = previous
         latest.is_locked = True
         self.session.scalar.return_value = latest
         event = OfflinePunchEventModel(id=uuid4(), payload=self.payload,
                                         captured_at=datetime.now(timezone.utc))
-        with self.assertRaisesRegex(ValueError, "earlier offline punch"):
+        with self.assertRaisesRegex(ValueError, "after this phone last synced"):
             await SqlAlchemyOfflineAttendanceGateway._apply(
                 self.gateway, self.session, self.user, self.device, permit, event, self.image,
             )

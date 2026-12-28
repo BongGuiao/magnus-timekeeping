@@ -1,4 +1,5 @@
-"""Recovery for offline punches held by the December 23, 2026 liveness change or a lost phone clock.
+"""Recovery for offline punches held by the December 23, 2026 liveness change, a lost phone
+clock, or the sequence check that rejected punches following a day without punches.
 
 Each held punch goes through the automatic checks it would normally have had on sync.
 Punches that fail stay in HR review with the actual reason. Nothing is saved without --apply.
@@ -30,6 +31,8 @@ from app.filemaintenance.employees.infrastructure.db_model import EmployeeModel
 HELD_REASONS = (
     "Offline multi-frame liveness verification is unavailable.",
     "The device clock changed or its time reference was lost.",
+    "Another punch changed the attendance sequence.",
+    "The attendance sequence is not ready for this punch.",
 )
 
 
