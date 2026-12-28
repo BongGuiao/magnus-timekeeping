@@ -18,7 +18,10 @@ from app.core.generics.uow import GenUnitOfWork
 from app.attendance.domain.entities.attendance import AttendanceEntity
 from app.attendance.domain.automatic_absence import AUTO_ABSENCE_KEY, has_automatic_absence_marker
 from app.attendance.domain.shift import open_shift_expired, to_utc
-from app.attendance.domain.worked_minutes import auto_deducted_meal_break_minutes
+from app.attendance.domain.worked_minutes import (
+    auto_deducted_meal_break_minutes,
+    display_unpaid_break_minutes,
+)
 from app.attendance.infrastructure.db_model import AttendanceModel
 from app.attendance.infrastructure.attendance_merge_queries import not_merged_source
 from app.attendance.infrastructure.punch_exceptions import PunchRuleViolation
@@ -627,6 +630,7 @@ class LastAttendanceOutputDTO:
     expected_clock_out_at: Optional[str]
     break_rules: list[dict[str, Any]] = field(default_factory=list)
     next_action: Optional[Literal["clock_in", "clock_out"]] = None
+    unpaid_break_minutes: int = 0
 
 
 class GetLastAttendanceUseCase(BaseUseCase[Optional[LastAttendanceOutputDTO]]):
@@ -669,6 +673,21 @@ class GetLastAttendanceUseCase(BaseUseCase[Optional[LastAttendanceOutputDTO]]):
                 return None
 
             break_rules = await resolve_record_break_rules(uow, last)
+            unpaid_break_minutes = 0
+            if input_dto.for_kiosk:
+                template = (
+                    await uow.session.get(ScheduleTemplateModel, last.schedule_template_id)
+                    if last.schedule_template_id
+                    else None
+                )
+                unpaid_break_minutes = display_unpaid_break_minutes(
+                    last.expected_clock_in_at,
+                    last.expected_clock_out_at,
+                    template.required_minutes if template else None,
+                    break_rules,
+                    last.work_type,
+                    last.day_type,
+                )
             return LastAttendanceOutputDTO(
                 work_date=last.work_date.isoformat(),
                 schedule_template_id=last.schedule_template_id,
@@ -688,6 +707,7 @@ class GetLastAttendanceUseCase(BaseUseCase[Optional[LastAttendanceOutputDTO]]):
                 next_action=(
                     "clock_out" if active_open else "clock_in"
                 ) if input_dto.for_kiosk else None,
+                unpaid_break_minutes=unpaid_break_minutes,
             )
 
 

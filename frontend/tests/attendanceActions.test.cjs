@@ -246,6 +246,23 @@ test('kiosk shows the server-resolved clock action only', () => {
   }
 })
 
+test('time-out total excludes the unpaid break once', () => {
+  const sandbox = { exports: {}, require: (name) => (name.startsWith('../') ? {} : require(name)) }
+  runInNewContext(`${compiled}\nexports.formatWorkedTime = formatWorkedTime`, sandbox)
+  const now = Date.parse('2026-12-26T18:06:00+08:00')
+  const total = (changes) => sandbox.exports.formatWorkedTime({
+    clock_in_at: '2026-12-26T08:26:00+08:00', unpaid_break_minutes: 60, ...changes,
+  }, now)
+  const meal = (end) => ({ meal_break_out_at: '2026-12-26T12:00:00+08:00', meal_break_in_at: end })
+
+  assert.equal(total({}), '8 hours 40 minutes')
+  assert.equal(total({ unpaid_break_minutes: 0 }), '9 hours 40 minutes')
+  assert.equal(total({ unpaid_break_minutes: undefined }), '9 hours 40 minutes')
+  assert.equal(total(meal('2026-12-26T12:30:00+08:00')), '8 hours 40 minutes')
+  assert.equal(total(meal('2026-12-26T13:15:00+08:00')), '8 hours 25 minutes')
+  assert.equal(total({ clock_in_at: '2026-12-26T17:50:00+08:00' }), '0 hours 0 minutes')
+})
+
 test('regular attendance directs browser users to the approved kiosk', () => {
   const html = renderAttendance(null, false, false)
   assert.ok(html.includes('Use an approved kiosk'))

@@ -29,6 +29,7 @@ from app.filemaintenance.leaves.infrastructure.db_model import LeaveTypeModel
 from app.filemaintenance.leaves.infrastructure.leave_records_db_model import LeaveApplicationModel
 from app.filemaintenance.location.infrastructure.db_model import Location
 from app.filemaintenance.org_unit.infrastructure.db_model import OrgUnit
+from app.filemaintenance.schedule.infrastructure.db_model import ScheduleTemplateModel
 
 logger = logging.getLogger(__name__)
 
@@ -495,9 +496,19 @@ class SqlAlchemyAdminDashboardRepository:
                     AttendanceModel.corrected_clock_out_at,
                     AttendanceModel.clock_out_at,
                     AttendanceModel.punch_metadata,
+                    AttendanceModel.expected_clock_in_at,
+                    AttendanceModel.expected_clock_out_at,
+                    AttendanceModel.work_type,
+                    AttendanceModel.day_type,
+                    ScheduleTemplateModel.required_minutes,
                 )
+                .select_from(EmployeeModel)
                 .join(UserModel, UserModel.employee_id == EmployeeModel.id)
                 .join(AttendanceModel, AttendanceModel.user_id == UserModel.id)
+                .outerjoin(
+                    ScheduleTemplateModel,
+                    ScheduleTemplateModel.id == AttendanceModel.schedule_template_id,
+                )
                 .where(*conditions)
             )
         ).all()
@@ -507,6 +518,11 @@ class SqlAlchemyAdminDashboardRepository:
                 clock_in_at=row.corrected_clock_in_at or row.clock_in_at,
                 clock_out_at=row.corrected_clock_out_at or row.clock_out_at,
                 punch_metadata=row.punch_metadata,
+                expected_clock_in_at=row.expected_clock_in_at,
+                expected_clock_out_at=row.expected_clock_out_at,
+                required_minutes=row.required_minutes,
+                work_type=row.work_type,
+                day_type=row.day_type,
             )
             for row in rows
         ]

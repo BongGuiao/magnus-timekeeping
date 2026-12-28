@@ -140,6 +140,17 @@ class KioskAttendanceStateTests(unittest.IsolatedAsyncioTestCase):
         result, _ = await self.resolve([record], [record])
         self.assertEqual(result.next_action, "clock_out")
 
+    async def test_kiosk_receives_the_unpaid_break_to_exclude_from_displayed_hours(self):
+        expected_in = self.now - timedelta(hours=1)
+        record = self.attendance(
+            self.now.date(), expected_in, expected_in, expected_in + timedelta(hours=9),
+        )
+        result, _ = await self.resolve([record], [record])
+        self.assertEqual(result.unpaid_break_minutes, 60)
+        record.day_type = "RH"
+        result, _ = await self.resolve([record], [record])
+        self.assertEqual(result.unpaid_break_minutes, 0)
+
     async def test_mobile_status_prioritizes_active_open_record(self):
         completed = self.attendance(
             self.now.date(), self.now - timedelta(hours=8),

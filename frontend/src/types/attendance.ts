@@ -30,6 +30,7 @@ export interface LastAttendance {
   ot_break_in_at: string | null
   expected_clock_in_at: string | null
   expected_clock_out_at: string | null
+  unpaid_break_minutes?: number
   break_rules?: {
     break_slot: 'FIRST_BREAK' | 'MEAL_BREAK' | 'SECOND_BREAK' | 'OT_BREAK'
     segment_type: 'PAID_BREAK' | 'UNPAID_BREAK'

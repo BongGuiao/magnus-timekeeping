@@ -143,8 +143,10 @@ class EmployeeSnapshotTaskTests(unittest.TestCase):
             clock_out_at=start + timedelta(hours=10),
             expected_clock_in_at=start, expected_clock_out_at=start + timedelta(hours=9),
             is_absent=False, leave_type=None, overtime_request_status=None,
+            work_type="REG", day_type="REG", required_minutes=480,
             punch_metadata={"break_calculation": {
-                "net_nonpayable_minutes": 60,
+                "net_nonpayable_minutes": 10,
+                "unpaid_break_minutes": 0,
                 "excess_minutes_break": 10,
             }},
             **dict.fromkeys([
@@ -170,8 +172,8 @@ class EmployeeSnapshotTaskTests(unittest.TestCase):
         ):
             session_factory.return_value.__enter__.return_value = session
             snapshot = dashboard_tasks.load_recent_attendance_snapshots(str(user_id))[str(user_id)]
-        self.assertEqual(snapshot["weekly_minutes_worked"], 481)
-        self.assertEqual(snapshot["records"][0]["minutes_worked"], 481)
+        self.assertEqual(snapshot["weekly_minutes_worked"], 471)
+        self.assertEqual(snapshot["records"][0]["minutes_worked"], 471)
         self.assertEqual(snapshot["records"][0]["undertime_minutes"], 0)
         self.assertEqual(snapshot["records"][0]["excess_minutes_break"], 10)
         attendance_query = next(

@@ -4,6 +4,8 @@ from typing import Any
 
 
 NONWORKING_DAY_TYPES = frozenset({"RH", "DBL", "SNW", "LOC"})
+DEFAULT_REQUIRED_MINUTES = 480
+MAX_SHIFT_MINUTES = 24 * 60
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,71 @@ def net_worked_minutes(
         "net_nonpayable_minutes", 0
     )
     return max(0, elapsed_minutes - nonpayable_minutes)
+
+
+def display_unpaid_break_minutes(
+    expected_clock_in_at: datetime | None,
+    expected_clock_out_at: datetime | None,
+    required_minutes: int | None,
+    break_rules: list[dict[str, Any]],
+    work_type: str = "REG",
+    day_type: str = "REG",
+) -> int:
+    """Unpaid break to remove from displayed hours; never used for pay or saved hours.
+
+    A configured meal rule wins. Otherwise the break is the scheduled span beyond the
+    required minutes, on days that require scheduled work only: payroll counts the full
+    punched time on holidays and rest days.
+    """
+    meal_rules = [rule for rule in break_rules if rule.get("break_slot") == "MEAL_BREAK"]
+    if meal_rules:
+        return sum(
+            max(int(rule["break_minutes"]), 0)
+            for rule in meal_rules
+            if rule.get("segment_type") == "UNPAID_BREAK"
+        )
+    if (
+        expected_clock_in_at is None
+        or expected_clock_out_at is None
+        or not requires_scheduled_work(work_type, day_type)
+    ):
+        return 0
+    span = int((expected_clock_out_at - expected_clock_in_at).total_seconds() // 60)
+    if span > MAX_SHIFT_MINUTES:
+        return 0
+    required = DEFAULT_REQUIRED_MINUTES if required_minutes is None else required_minutes
+    return max(0, span - required)
+
+
+def displayed_worked_minutes(
+    clock_in_at: datetime | None,
+    clock_out_at: datetime | None,
+    punch_metadata: dict[str, Any] | None,
+    *,
+    expected_clock_in_at: datetime | None,
+    expected_clock_out_at: datetime | None,
+    required_minutes: int | None,
+    work_type: str = "REG",
+    day_type: str = "REG",
+) -> int | None:
+    """Net worked minutes for display, less any unpaid break not already deducted."""
+    minutes = net_worked_minutes(clock_in_at, clock_out_at, punch_metadata)
+    if minutes is None:
+        return None
+    metadata = punch_metadata or {}
+    break_rules = (metadata.get("schedule_context") or {}).get("break_rules") or []
+    if any(rule.get("break_slot") == "MEAL_BREAK" for rule in break_rules):
+        return minutes
+    unpaid_break = display_unpaid_break_minutes(
+        expected_clock_in_at, expected_clock_out_at, required_minutes, [], work_type, day_type,
+    )
+    break_calculation = metadata.get("break_calculation") or {}
+    already_deducted = int(
+        break_calculation.get(
+            "unpaid_break_minutes", break_calculation.get("net_nonpayable_minutes", 0),
+        ) or 0
+    )
+    return max(0, minutes - max(0, unpaid_break - already_deducted))
 
 
 def shift_coverage(

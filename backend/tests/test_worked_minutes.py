@@ -9,6 +9,7 @@ from app.attendance.application.use_case import (
 from app.attendance.domain.worked_minutes import (
     ShiftCoverage,
     allocate_official_business_minutes,
+    displayed_worked_minutes,
     official_business_meal_break_minutes,
     net_worked_minutes,
     requires_scheduled_work,
@@ -137,6 +138,45 @@ class WorkedMinutesTests(unittest.TestCase):
             }),
             0,
         )
+
+    def test_displayed_minutes_remove_the_unpaid_break_once_on_regular_workdays(self) -> None:
+        start = datetime(2026, 12, 21, 8, tzinfo=timezone(timedelta(hours=8)))
+        meal_rule = {
+            "break_slot": "MEAL_BREAK", "segment_type": "UNPAID_BREAK",
+            "break_minutes": 60, "auto_deduct": True,
+        }
+
+        def shown(worked=540, span=540, required=480, metadata=None, work_type="REG", day_type="REG"):
+            return displayed_worked_minutes(
+                start, start + timedelta(minutes=worked), metadata,
+                expected_clock_in_at=start, expected_clock_out_at=start + timedelta(minutes=span),
+                required_minutes=required, work_type=work_type, day_type=day_type,
+            )
+
+        def deducted(**values):
+            return {"break_calculation": values}
+
+        for label, actual, expected in [
+            ("full shift", shown(), 480),
+            ("nine required hours", shown(worked=600, span=600, required=540), 540),
+            ("short day matches payroll", shown(worked=240), 180),
+            ("shorter than the break", shown(worked=20), 0),
+            ("no linked schedule", shown(required=None), 480),
+            ("schedule without a break", shown(worked=480, span=480), 480),
+            ("special working day", shown(day_type="SWH"), 480),
+            ("holiday", shown(day_type="RH"), 540),
+            ("rest day", shown(work_type="REST"), 540),
+            ("invalid 33-hour schedule", shown(span=1980), 540),
+            ("already deducted", shown(metadata=deducted(net_nonpayable_minutes=60, unpaid_break_minutes=60)), 480),
+            ("30-minute punched meal", shown(metadata=deducted(net_nonpayable_minutes=30, unpaid_break_minutes=30)), 480),
+            ("paid-break excess is separate", shown(metadata=deducted(net_nonpayable_minutes=10, unpaid_break_minutes=0)), 470),
+            ("configured meal rule", shown(metadata={
+                "schedule_context": {"break_rules": [{**meal_rule, "break_minutes": 30}]},
+                **deducted(net_nonpayable_minutes=30, unpaid_break_minutes=30),
+            }), 510),
+        ]:
+            with self.subTest(label):
+                self.assertEqual(actual, expected)
 
     def test_incomplete_or_reversed_punches_have_no_worked_minutes(self) -> None:
         start = datetime(2026, 10, 12, tzinfo=timezone.utc)

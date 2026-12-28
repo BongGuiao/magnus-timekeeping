@@ -46,6 +46,11 @@ class WeeklyAttendanceSample:
     clock_in_at: Optional[datetime]
     clock_out_at: Optional[datetime]
     punch_metadata: Optional[dict[str, Any]] = None
+    expected_clock_in_at: Optional[datetime] = None
+    expected_clock_out_at: Optional[datetime] = None
+    required_minutes: Optional[int] = None
+    work_type: str = "REG"
+    day_type: str = "REG"
 
 
 @dataclass

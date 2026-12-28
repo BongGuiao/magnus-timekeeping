@@ -126,6 +126,17 @@ class WeeklyMinutesTests(unittest.TestCase):
         totals = total_weekly_minutes([self.sample(b, 9, 60), self.sample(a, 9, 60), self.sample(a, 8)])
         self.assertEqual([(t.employee.employee_no, t.minutes_worked) for t in totals], [("A", 480 + 480), ("B", 480)])
 
+    def test_schedule_break_is_removed_when_it_was_not_saved(self):
+        start = datetime(2026, 10, 12, tzinfo=timezone.utc)
+        schedule = dict(
+            expected_clock_in_at=start, expected_clock_out_at=start + timedelta(hours=9), required_minutes=480,
+        )
+        subject = employee("A")
+        totals = total_weekly_minutes([
+            self.sample(subject, 9, **schedule), self.sample(subject, 9, day_type="RH", **schedule),
+        ])
+        self.assertEqual(totals[0].minutes_worked, 480 + 540)
+
     def test_incomplete_or_reversed_punches_are_skipped(self):
         subject = employee("A")
         totals = total_weekly_minutes([

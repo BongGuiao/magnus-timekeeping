@@ -12,15 +12,24 @@ from app.attendance.domain.entities.admin_dashboard import (
     WeeklyAttendanceSample,
     PunchedEmployeeToday,
 )
-from app.attendance.domain.worked_minutes import net_worked_minutes
+from app.attendance.domain.worked_minutes import displayed_worked_minutes
 from app.core.generics.uc_base import BaseUseCase
 
 
 def total_weekly_minutes(samples: Iterable[WeeklyAttendanceSample]) -> list[EmployeeWeeklyHours]:
-    """Net worked minutes per employee, using the same formula as the employee's own snapshot."""
+    """Displayed worked minutes per employee, using the same formula as the employee's own snapshot."""
     totals: dict[UUID, EmployeeWeeklyHours] = {}
     for sample in samples:
-        minutes = net_worked_minutes(sample.clock_in_at, sample.clock_out_at, sample.punch_metadata)
+        minutes = displayed_worked_minutes(
+            sample.clock_in_at,
+            sample.clock_out_at,
+            sample.punch_metadata,
+            expected_clock_in_at=sample.expected_clock_in_at,
+            expected_clock_out_at=sample.expected_clock_out_at,
+            required_minutes=sample.required_minutes,
+            work_type=sample.work_type,
+            day_type=sample.day_type,
+        )
         if minutes is None:
             continue
         employee_total = totals.setdefault(sample.employee.id, EmployeeWeeklyHours(sample.employee, 0))

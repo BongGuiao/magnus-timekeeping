@@ -19,7 +19,7 @@ interface Props {
 }
 
 type PendingConfirmation =
-  | { kind: 'attendance'; clockOutConfirmed: boolean; earlyClockOut: boolean; totalWorked?: string }
+  | { kind: 'attendance'; clockOutConfirmed: boolean; earlyClockOut: boolean; totalWorked?: string; unpaidBreakMinutes?: number }
   | { kind: 'break'; label: string }
 
 const actionLabels: Record<string, string> = {
@@ -97,8 +97,10 @@ function formatWorkedTime(attendance: LastAttendance, now: number) {
     [attendance.ot_break_out_at, attendance.ot_break_in_at],
   ]
   const slots = ['FIRST_BREAK', 'MEAL_BREAK', 'SECOND_BREAK', 'OT_BREAK']
+  const unpaidBreak = (attendance.unpaid_break_minutes ?? 0) * 60_000
   const breakMilliseconds = breaks.reduce((total, [breakStart, breakEnd], index) => {
-    if (!breakStart) return total
+    const minimum = slots[index] === 'MEAL_BREAK' ? unpaidBreak : 0
+    if (!breakStart) return total + minimum
     const start = parseAttendanceTime(breakStart)
     const end = breakEnd ? parseAttendanceTime(breakEnd) : now
     const rule = attendance.break_rules?.find((item) => item.break_slot === slots[index])
@@ -108,7 +110,7 @@ function formatWorkedTime(attendance: LastAttendance, now: number) {
     )
     const paidAllowance = isPaidBreak ? rule.break_minutes * 60_000 : 0
     return Number.isFinite(start) && Number.isFinite(end)
-      ? total + Math.max(0, end - start - paidAllowance) : total
+      ? total + Math.max(minimum, end - start - paidAllowance) : total + minimum
   }, 0)
   const totalMinutes = Math.max(0, Math.floor((now - clockIn - breakMilliseconds) / 60_000))
   const hours = Math.floor(totalMinutes / 60)
@@ -330,6 +332,7 @@ export default function Attendance({ employeeName, onNavigate, onLoggedOut, kios
       clockOutConfirmed: clockOut,
       earlyClockOut: clockOut && expectedClockOut > now,
       totalWorked: clockOut && lastAttendance ? formatWorkedTime(lastAttendance, now) : undefined,
+      unpaidBreakMinutes: lastAttendance?.unpaid_break_minutes,
     })
   }
 
@@ -696,6 +699,11 @@ export default function Attendance({ employeeName, onNavigate, onLoggedOut, kios
               <div className="mt-4 rounded-lg bg-indigo-50 px-4 py-3">
                 <p className="text-xs font-bold uppercase text-indigo-500">Total hours worked</p>
                 <p className="mt-1 text-lg font-bold text-indigo-700">{pendingConfirmation.totalWorked}</p>
+                {Boolean(pendingConfirmation.unpaidBreakMinutes) && (
+                  <p className="mt-1 text-xs text-indigo-600">
+                    Less {pendingConfirmation.unpaidBreakMinutes}-minute unpaid break
+                  </p>
+                )}
               </div>
             )}
             <div className="mt-5 grid grid-cols-2 gap-3">

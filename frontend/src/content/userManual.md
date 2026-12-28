@@ -112,6 +112,8 @@ This page is read-only. It does not approve, edit or delete applications, and it
 
 1. On Dashboard, open attendance, weekly hours, leave balances or recent requests as available. Use Reports > Attendance Detail for the detailed report within your permitted scope.
 
+   On regular workdays, displayed hours worked exclude the schedule's unpaid break: for example, 8:00 AM to 5:00 PM with 480 required minutes shows 8 hours. Holiday and rest-day hours show the full punched time unless the schedule has a configured meal break. These figures can include time before or after the shift, so they can be higher than the regular hours in Attendance Detail.
+
    Select **Recorded absences this month** to see your recorded absence dates from the first of the calendar month through today in Philippine time. This is not the payroll cutoff; recent attendance uses the current cutoff.
 
 2. Use Timekeeping > Emergency CWS to view My Schedule and, when needed, request an emergency schedule change for a work date. Select the eligible replacement schedule and provide the reason.
@@ -122,7 +124,7 @@ This page is read-only. It does not approve, edit or delete applications, and it
 
 1. At an approved kiosk provided by the organization, open the kiosk address. Enter your employee number, select Time In or Time Out, and follow the face-verification prompts.
 
-2. Use available break actions for break out and break in. Read any confirmation, including an early time-out warning, and verify that the punch was recorded.
+2. Use available break actions for break out and break in. Read any confirmation, including an early time-out warning, and verify that the punch was recorded. When you time out, Total hours worked follows the same unpaid-break rule as the Dashboard.
 
 > The web attendance page states that browser punches are available only from an administrator-approved attendance kiosk at its assigned location. A kiosk must be registered and paired before use; see section 6. Mobile attendance is a separate workflow.
 

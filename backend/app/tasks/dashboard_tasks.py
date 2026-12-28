@@ -16,7 +16,7 @@ from app.core.config import settings
 from app.core.database import init_db_models
 from app.attendance.infrastructure.db_model import AttendanceModel, OvertimeApplicationModel
 from app.attendance.infrastructure.attendance_merge_queries import not_merged_source
-from app.attendance.domain.worked_minutes import net_worked_minutes
+from app.attendance.domain.worked_minutes import displayed_worked_minutes
 from app.auth.infrastructure.db_model import UserModel
 from app.filemaintenance.devices.infrastructure.db_model import DeviceModel
 from app.filemaintenance.employees.infrastructure.db_model import (
@@ -29,6 +29,7 @@ from app.filemaintenance.leaves.infrastructure.leave_records_db_model import (
     LeaveApplicationModel,
 )
 from app.filemaintenance.payroll_cutoffs.infrastructure.db_model import PayrollCutoffModel
+from app.filemaintenance.schedule.infrastructure.db_model import ScheduleTemplateModel
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +72,29 @@ def _expected_punches(
             datetime.combine(work_date, time(18, 0), tzinfo=PH_TIMEZONE),
         )
     return expected_clock_in_at, expected_clock_out_at
+
+
+def _required_minutes():
+    return (
+        select(ScheduleTemplateModel.required_minutes)
+        .where(ScheduleTemplateModel.id == AttendanceModel.schedule_template_id)
+        .correlate(AttendanceModel)
+        .scalar_subquery()
+        .label("required_minutes")
+    )
+
+
+def _displayed_minutes(row) -> int | None:
+    return displayed_worked_minutes(
+        row.corrected_clock_in_at or row.clock_in_at,
+        row.corrected_clock_out_at or row.clock_out_at,
+        row.punch_metadata,
+        expected_clock_in_at=row.expected_clock_in_at,
+        expected_clock_out_at=row.expected_clock_out_at,
+        required_minutes=row.required_minutes,
+        work_type=row.work_type,
+        day_type=row.day_type,
+    )
 
 
 def _load_pending_device_snapshot() -> dict[str, Any]:
@@ -199,6 +223,9 @@ def load_recent_attendance_snapshots(user_id: str | None = None) -> dict[str, di
             AttendanceModel.corrected_clock_out_at.label("corrected_clock_out_at"),
             AttendanceModel.clock_out_at.label("clock_out_at"),
             AttendanceModel.punch_metadata.label("punch_metadata"),
+            AttendanceModel.work_type.label("work_type"),
+            AttendanceModel.day_type.label("day_type"),
+            _required_minutes(),
             AttendanceModel.is_absent.label("is_absent"),
             AttendanceModel.leave_type.label("leave_type"),
             AttendanceModel.late_minutes.label("late_minutes"),
@@ -283,6 +310,11 @@ def load_recent_attendance_snapshots(user_id: str | None = None) -> dict[str, di
             AttendanceModel.corrected_clock_out_at,
             AttendanceModel.clock_out_at,
             AttendanceModel.punch_metadata,
+            AttendanceModel.expected_clock_in_at,
+            AttendanceModel.expected_clock_out_at,
+            AttendanceModel.work_type,
+            AttendanceModel.day_type,
+            _required_minutes(),
         ).where(
             AttendanceModel.record_status == "VALID",
             not_merged_source(),
@@ -296,9 +328,7 @@ def load_recent_attendance_snapshots(user_id: str | None = None) -> dict[str, di
         refreshed_at = datetime.now(timezone.utc).isoformat()
         with Session(engine) as session:
             for row in session.execute(weekly_statement):
-                started_at = row.corrected_clock_in_at or row.clock_in_at
-                ended_at = row.corrected_clock_out_at or row.clock_out_at
-                minutes_worked = net_worked_minutes(started_at, ended_at, row.punch_metadata)
+                minutes_worked = _displayed_minutes(row)
                 if minutes_worked is None:
                     continue
                 key = str(row.user_id)
@@ -395,9 +425,7 @@ def load_recent_attendance_snapshots(user_id: str | None = None) -> dict[str, di
                         "expected_time_out": _serialize_ph_datetime(expected_clock_out),
                         "time_in": _serialize_ph_datetime(actual_clock_in),
                         "time_out": _serialize_ph_datetime(actual_clock_out),
-                        "minutes_worked": net_worked_minutes(
-                            actual_clock_in, actual_clock_out, row.punch_metadata,
-                        ),
+                        "minutes_worked": _displayed_minutes(row),
                         "late_minutes": late_minutes,
                         "undertime_minutes": undertime_minutes,
                         "excess_minutes_break": excess_minutes_break,
