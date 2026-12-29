@@ -13,7 +13,7 @@ import {
   type OvertimeApplication as Application,
 } from '../lib/attendanceApi'
 import type { AttendanceLogEntry, OvertimeApplicationType } from '../types/dashboard'
-import { defaultOvertimePeriod, overtimePeriodError, overtimePeriodMinutes, overtimeTimestamp, philippineDateTime, type OvertimePeriod } from '../lib/overtimePeriod'
+import { defaultOvertimePeriod, overtimePeriodError, overtimePeriodMinutes, overtimeTimestamp, philippineDateTime, roundOvertimeMinutes, type OvertimePeriod } from '../lib/overtimePeriod'
 
 interface Props {
   employeeName: string
@@ -91,8 +91,8 @@ export default function OvertimeApplication({ employeeName, previewOnly = false,
     ? [editingEntry, ...entries] : entries
   const selected = editingEntry ?? eligible.find((entry) => entry.attendanceId === attendanceId)
   const available = selected ? availableTypes(selected) : []
-  const maximum = selected ? potential(selected, type) : 0
-  const duration = overtimePeriodMinutes(period)
+  const maximum = selected ? roundOvertimeMinutes(potential(selected, type)) : 0
+  const duration = roundOvertimeMinutes(overtimePeriodMinutes(period))
 
   function selectAttendance(id: string) {
     setEditingApplicationId(null)
@@ -242,7 +242,7 @@ export default function OvertimeApplication({ employeeName, previewOnly = false,
                 value={period.requested_end_at} onChange={(value) => setPeriod((current) => ({ ...current, requested_end_at: value }))} className={inputClass} />
               <label className="text-xs font-semibold text-slate-700">Requested minutes
                 <input readOnly type="number" value={duration} className={inputClass} />
-                <p className="mt-1 text-xs font-normal text-slate-500">Automatically calculated as requested end minus requested start, in whole minutes. The period must stay within effective attendance punches.</p>
+                <p className="mt-1 text-xs font-normal text-slate-500">The requested duration is rounded down to 15-minute increments. A qualifying unpaid break may reduce the payable time.</p>
                 {duration > maximum && <p role="alert" className="mt-1 text-xs font-normal text-rose-700">Shorten the requested period: {duration} minutes exceeds the calculated maximum of {maximum} minutes.</p>}
               </label>
               <div className="rounded-lg border border-indigo-100 bg-indigo-50 p-3">
@@ -286,7 +286,9 @@ export default function OvertimeApplication({ employeeName, previewOnly = false,
                 <td className="px-3 py-3">{labels[application.overtime_type]}</td>
                 <td className="px-3 py-3">{application.requested_minutes} min</td>
                 <td className="px-3 py-3">{application.supervisor_approved_minutes === null ? '--' : `${application.supervisor_approved_minutes} min`}</td>
-                <td className="px-3 py-3">{application.final_payable_minutes === null ? '--' : `${application.final_payable_minutes} min`}</td>
+                <td className="px-3 py-3">{application.final_payable_minutes === null
+                  ? application.break_preview ? `${application.break_preview.estimated_payable_minutes} min (estimate)` : '--'
+                  : `${application.final_payable_minutes} min`}</td>
                 <td className="px-3 py-3"><span className={`rounded-full px-2 py-1 font-semibold ${application.status === 'APPROVED' ? 'bg-emerald-50 text-emerald-700' : application.status === 'REJECTED' ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-700'}`}>{application.status}</span>{application.rejection_reason && <p className="mt-2 max-w-xs whitespace-pre-line text-rose-700">Rejection reason: {application.rejection_reason}</p>}</td>
                 <td className="px-3 py-3">{editingEntries[application.id] && <button type="button" onClick={() => editApplication(application)} className="rounded-md border border-indigo-200 px-2.5 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-50">Edit</button>}</td>
               </tr>)}</tbody>

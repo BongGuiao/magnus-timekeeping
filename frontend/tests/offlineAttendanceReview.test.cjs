@@ -20,7 +20,7 @@ function panel(employeeCode, api = {}) {
   }
   const moduleExports = {}
   let stateIndex = 0
-  const states = [[event], true, false, null, {}, {}, null, '']
+  const states = [[event], true, false, null, {}, {}, null, '', {}]
   runInNewContext(code, {
     exports: moduleExports,
     Error,
@@ -70,6 +70,47 @@ test('review displays the employee code and preserves the user ID', () => {
 
 test('review identifies an unavailable employee code', () => {
   assert.match(renderEvent(null), /Employee code: Unavailable/)
+})
+
+test('view attendance loads this event and displays its punches and status', async () => {
+  const calls = []
+  const render = panel('EMP-001', { fetchOfflineReviewAttendance: async (id) => {
+    calls.push(id)
+    return {
+      from_date: '2026-12-22', to_date: '2026-12-29',
+      records: [{
+        id: 'attendance-1', work_date: '2026-12-28', record_status: 'INVALID', is_absent: false,
+        clock_in_at: '2026-12-28T01:00:00Z', clock_in_corrected: true, clock_out_at: null,
+        first_break_out_at: null, first_break_in_at: null, meal_break_out_at: null, meal_break_in_at: null,
+        second_break_out_at: null, second_break_in_at: null, ot_break_out_at: null, ot_break_in_at: null,
+      }],
+    }
+  } })
+  find(render(), (node) => node.props.children === 'View attendance').props.onClick()
+  await new Promise(setImmediate)
+  assert.deepEqual(calls, ['event-1'])
+  let html = renderToStaticMarkup(render())
+  assert.match(html, /2026-12-22 to 2026-12-29/)
+  assert.match(html, /2026-12-28 \| INVALID/)
+  assert.match(html, /corrected/)
+  assert.match(html, /Clock out: —/)
+  find(render(), (node) => node.props.children === 'Hide attendance').props.onClick()
+  html = renderToStaticMarkup(render())
+  assert.doesNotMatch(html, /2026-12-22 to 2026-12-29/)
+})
+
+test('attendance view shows empty and failed results without affecting review', async () => {
+  for (const [fetch, expected] of [
+    [async () => ({ from_date: '2026-12-22', to_date: '2026-12-29', records: [] }), /No attendance records/],
+    [async () => { throw new Error('Access denied') }, /Access denied/],
+  ]) {
+    const render = panel('EMP-001', { fetchOfflineReviewAttendance: fetch })
+    find(render(), (node) => node.props.children === 'View attendance').props.onClick()
+    await new Promise(setImmediate)
+    const html = renderToStaticMarkup(render())
+    assert.match(html, expected)
+    assert.match(html, /Employee code: EMP-001/)
+  }
 })
 
 test('approval requires notes and time confirmation, then reports an applied punch', async () => {
@@ -181,4 +222,25 @@ test('review API sends the trimmed employee-code search', async () => {
   assert.equal(requested[0], '/attendance/offline/events')
   assert.equal(requested[1].params.employee_code, 'EMP-001')
   assert.equal(requested[1].params.review, true)
+})
+
+test('attendance API requests the selected review event', async () => {
+  const source = readFileSync(join(__dirname, '..', 'src', 'lib', 'offlineAttendanceApi.ts'), 'utf8')
+  const moduleExports = {}
+  let path
+  runInNewContext(ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText, {
+    exports: moduleExports,
+    require(name) {
+      if (name === './apiClient') return { apiClient: { get: async (url) => {
+        path = url
+        return { data: { data: { from_date: '2026-12-22', to_date: '2026-12-29', records: [] } } }
+      } } }
+      return require(name)
+    },
+  })
+  const result = await moduleExports.fetchOfflineReviewAttendance('event/1')
+  assert.equal(path, '/attendance/offline/events/event%2F1/attendance')
+  assert.equal(result.records.length, 0)
 })

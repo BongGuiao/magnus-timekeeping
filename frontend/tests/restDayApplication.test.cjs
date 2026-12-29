@@ -60,11 +60,17 @@ test('rest-day filing requests the complete interval and prevents a second reque
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText
   const exports = {}
+  const periodExports = {}
+  const periodSource = readFileSync(join(__dirname, '..', 'src', 'lib', 'overtimePeriod.ts'), 'utf8')
+  runInNewContext(ts.transpileModule(periodSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText, { exports: periodExports, require })
   runInNewContext(code, {
     exports, Date, Error,
     require(name) {
       if (name === 'react') return hooks
       if (name === '../lib/attendanceApi') return api
+      if (name === '../lib/overtimePeriod') return periodExports
       if (name === '../hooks/useLogout') return { useLogout: () => ({ logout() {} }) }
       if (name === '../components/dashboard/TopNav' || name === '../components/common/AttendanceDeadlines') return () => null
       return require(name)
@@ -80,13 +86,12 @@ test('rest-day filing requests the complete interval and prevents a second reque
   find(tree, (item) => item.type === 'textarea' && item.props.required).props.onChange({ target: { value: 'Completed work' } })
   tree = render()
   const html = renderToStaticMarkup(tree)
-  assert.match(html, /Rest-day work: 8h 0m/)
-  assert.match(html, /Excess: 3h 57m/)
+  assert.match(html, /Rounded request: 11h 45m/)
   find(tree, (item) => item.type === 'form').props.onSubmit({ preventDefault() {} })
   await settle()
   assert.equal(calls.length, 1)
   assert.equal(calls[0].id, 'a')
   assert.equal(calls[0].payload.overtime_type, 'REST_DAY_WORK')
-  assert.equal(calls[0].payload.requested_minutes, 717)
+  assert.equal(calls[0].payload.requested_minutes, 705)
   assert.match(renderToStaticMarkup(render()), /No eligible rest-day attendance/)
 })

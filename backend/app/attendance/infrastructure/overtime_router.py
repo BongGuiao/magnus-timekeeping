@@ -188,6 +188,8 @@ def _application_schema(record: OvertimeApplicationRecord) -> OvertimeApplicatio
         system_validated_minutes=application.system_validated_minutes,
         supervisor_approved_minutes=application.supervisor_approved_minutes,
         final_payable_minutes=application.final_payable_minutes,
+        break_preview=record.break_preview,
+        break_policy=application.break_policy,
         overtime_type=application.overtime_type,
         reason=application.reason,
         rejection_reason=application.rejection_reason,
@@ -504,6 +506,9 @@ async def decide_overtime_application(
                 supervisor_approved_minutes=payload.supervisor_approved_minutes,
                 rejection_reason=payload.rejection_reason,
                 hr_admin_ob_access=is_hr_admin,
+                waive_break=payload.waive_break,
+                break_waiver_reason=payload.break_waiver_reason,
+                expected_break_minutes=payload.expected_break_minutes,
             )
         )
     return ResponseEnvelope(status="success", data=_application_schema(record))

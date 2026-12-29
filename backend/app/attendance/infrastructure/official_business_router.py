@@ -430,6 +430,7 @@ async def _create_ob_overtime_applications(
     )
     created: list[OvertimeApplicationModel] = []
     for overtime_type, minutes, potential in application_types:
+        minutes = minutes // 15 * 15
         if minutes <= 0:
             continue
         application = OvertimeApplicationModel(

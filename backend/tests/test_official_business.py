@@ -181,7 +181,7 @@ class OfficialBusinessDurationTests(unittest.IsolatedAsyncioTestCase):
             employee_id=EMPLOYEE_ID,
             request_no="OB-20261020-TEST",
             status="APPROVED",
-            approved_minutes=540,
+            approved_minutes=547,
             start_at=start,
             end_at=end,
             purpose="Client visit",

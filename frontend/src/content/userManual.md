@@ -138,13 +138,15 @@ This page is read-only. It does not approve, edit or delete applications, and it
 
 Regular and night overtime are separate options when available. Night differential within a regular shift does not require a separate overtime filing. Pending or approved applications cannot be duplicated for the same type.
 
+Requested and approved OT amounts are rounded down to 15-minute increments (for example, 31 minutes becomes 30). For an application of at least five hours, the estimated payable amount deducts the unpaid meal-break duration from the most recent prior regular workday's schedule. If no prior schedule or unpaid meal rule is available, one hour is used. A break already deducted from that application is not deducted again. The estimate can change if the schedule or attendance changes before approval.
+
 ### 2.4 File rest-day work
 
 1. After both punches, select File Rest-Day Work on Dashboard. Select Completed rest-day attendance.
 
 2. Enter the reason and optionally work accomplished. Select Submit for approval and check My rest-day applications.
 
-The request covers the complete clock-in-to-clock-out interval without break deductions. Approved minutes begin at clock-in: the first 480 minutes are rest-day work and the remainder is rest-day overtime. Only one pending or approved rest-day application per employee and date is allowed. Only approved rest-day work is included in recalculated cutoff totals.
+The request covers the complete clock-in-to-clock-out interval, rounded down to 15 minutes. A qualifying unpaid break reduces payable time unless the approver waives it. Payable minutes begin at clock-in: the first 480 minutes are rest-day work and the remainder is rest-day overtime. Only one pending or approved rest-day application per employee and date is allowed. Only approved rest-day work is included in recalculated cutoff totals.
 
 ### 2.5 Apply for leave
 
@@ -256,13 +258,17 @@ After the employee acknowledges the notice and HR verifies compliance, an author
 
 For **Offline attendance review**, HR Admins can review other employees' pending events; org-unit approvers see only employees currently routed to them by the organization hierarchy. Nobody may approve their own punch. Identify the employee by code and user ID; a missing employee link is shown as **Unavailable**.
 
+Select **View attendance** to see that employee's attendance records from seven days ago through today, by work date in Philippine time. Corrected clock times are identified; record status and break punches are also shown. Close and reopen the view to refresh it.
+
 Verify the photo, action and original **Captured (Philippine time)** timestamp, enter review notes and select the confirmation checkbox. Choose either **Approve and apply to attendance** or **Disapprove - do not apply**. There is no separate mark-reviewed step.
 
 Approval writes the punch at its captured time and succeeds only when it is linked to a valid attendance record. The review list is sorted by employee code and then captured date and time; search by employee code to narrow it. Approve each employee's related punches in captured-time order, starting with clock-in; when an earlier punch is still pending, the reason names it. An absence or other day without punches does not block the next offline punch. If another punch was recorded after the phone last synced, the reason shows its time. Refresh Attendance In and Out to see it. A lost phone clock reference needs review only when the punch reached the server more than two minutes from its captured time; otherwise the server's clock confirms it. Approval may confirm a lost phone clock reference, but it does not bypass face, GPS, device, schedule, punch-sequence, duplicate or locked/finalized/processed-payroll checks. If the attendance record is already invalid or another check fails, the punch remains pending with its photo; resolve the underlying issue through HR.
 
 Disapproval records the reviewer and reason without applying the punch. Both decisions remove the retained face photo and cannot be undone in this review. Previously closed reviews are not reopened; use HR corrections instead. Deploy the backend and web frontend together; stale web pages using the old review action must be refreshed. No database migration or employee mobile update is required.
 
-2. Review the employee, date, request, reason and supporting information. For overtime and rest-day work, open Overtime; the panel identifies Rest-day work and allows an approved amount up to the requested amount or rejection.
+2. Review the employee, date, request, reason and supporting information. For overtime and rest-day work, open Overtime; choose an approved amount in 15-minute increments up to the requested amount. The panel shows the automatic break and payable amount. An approver can waive the new break deduction by selecting **Waive automatic break** and entering a reason; this does not restore existing deductions. The deduction is allocated from the end of the approved period, including for rest-day night differential.
+
+OT break decisions require database revision `a1b3d5f7c9e0`. For manually maintained databases, back up and apply `backend/sql/20261229_overtime_break_policy.sql` before deploying the backend and web frontend together. New rules apply when pending requests are approved; previously approved requests are not changed automatically. Update the employee mobile app to show the rounded request and payable estimate.
 
 3. Select the appropriate approval or rejection action and save. A rejection reason is required for leave, overtime, rest-day work and official business. Attendance corrections require review notes; emergency schedule and schedule-upload rejections also require remarks. Employees can see the reviewer's reason in their application history on the web and, for their mobile filing workflows, in the mobile app. Existing rejected applications may have no recorded reason.
 

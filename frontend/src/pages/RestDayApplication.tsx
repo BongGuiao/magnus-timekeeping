@@ -9,6 +9,7 @@ import {
   type OvertimeApplication,
   type RestDayAttendanceOption,
 } from '../lib/attendanceApi'
+import { roundOvertimeMinutes } from '../lib/overtimePeriod'
 
 interface Props {
   employeeName: string
@@ -70,7 +71,7 @@ export default function RestDayApplication({ employeeName, previewOnly = false, 
     try {
       const application = await submitOvertimeApplication(selected.attendance_id, {
         overtime_type: 'REST_DAY_WORK',
-        requested_minutes: selected.rest_day_work_minutes,
+        requested_minutes: roundOvertimeMinutes(selected.rest_day_work_minutes),
         reason: reason.trim(),
         work_accomplished: work.trim() || null,
       })
@@ -91,7 +92,7 @@ export default function RestDayApplication({ employeeName, previewOnly = false, 
       <TopNav employeeName={employeeName} activeView="rest-day-application" onNavigate={onNavigate} onSignOut={logout} />
       <main className="space-y-5 px-4 py-6 sm:px-6 lg:px-8">
         <h1 className="text-2xl font-extrabold text-slate-900">Rest-Day Work</h1>
-        <p className="text-sm text-slate-600">File after clocking out. The complete punched interval is requested without break deductions. Approved minutes start at clock-in: the first 8 hours are rest-day work and the remainder is overtime.</p>
+        <p className="text-sm text-slate-600">File after clocking out. The complete punched interval is rounded down to 15-minute increments. A qualifying unpaid break may reduce payable time. Approved minutes start at clock-in: the first 8 hours are rest-day work and the remainder is overtime.</p>
         {previewOnly ? <p>Employee preview only.</p> : <AttendanceDeadlines />}
         {error && <p role="alert" className="rounded-lg bg-rose-50 p-4 text-rose-700">{error}</p>}
         {notice && <p role="status" className="rounded-lg bg-emerald-50 p-4 text-emerald-700">{notice}</p>}
@@ -99,11 +100,11 @@ export default function RestDayApplication({ employeeName, previewOnly = false, 
           <label className="block text-sm font-semibold">Completed rest-day attendance
             <select required disabled={previewOnly || loading || saving} value={attendanceId} onChange={(event) => setAttendanceId(event.target.value)} className="mt-1 block w-full rounded border border-slate-300 p-2">
               <option value="">{loading ? 'Loading...' : 'Select attendance'}</option>
-              {eligible.map((record) => <option key={record.attendance_id} value={record.attendance_id}>{record.date} — {minutesText(record.rest_day_work_minutes)}</option>)}
+              {eligible.map((record) => <option key={record.attendance_id} value={record.attendance_id}>{record.date} — {minutesText(roundOvertimeMinutes(record.rest_day_work_minutes))}</option>)}
             </select>
           </label>
           {!loading && !eligible.length && <p className="text-sm text-slate-500">No eligible rest-day attendance in an open payroll cutoff.</p>}
-          {selected && <p className="text-sm text-slate-600">{timeText(selected.time_in)} to {timeText(selected.time_out)} · Rest-day work: {minutesText(Math.min(480, selected.rest_day_work_minutes))} · Excess: {minutesText(Math.max(0, selected.rest_day_work_minutes - 480))}</p>}
+          {selected && <p className="text-sm text-slate-600">{timeText(selected.time_in)} to {timeText(selected.time_out)} · Rounded request: {minutesText(roundOvertimeMinutes(selected.rest_day_work_minutes))}</p>}
           <label className="block text-sm font-semibold">Reason
             <textarea required maxLength={5000} disabled={previewOnly || saving} value={reason} onChange={(event) => setReason(event.target.value)} className="mt-1 block w-full rounded border border-slate-300 p-2" />
           </label>
@@ -115,7 +116,7 @@ export default function RestDayApplication({ employeeName, previewOnly = false, 
         <section className="rounded-xl bg-white p-6 shadow-sm">
           <h2 className="font-bold">My rest-day applications</h2>
           {applications.filter((item) => item.overtime_type === 'REST_DAY_WORK').map((item) =>
-            <div key={item.id} className="mt-3 text-sm"><p>{item.attendance_date} · {item.application_no} · {item.status} · Requested {minutesText(item.requested_minutes)}{item.status === 'APPROVED' && ` · Approved ${minutesText(item.final_payable_minutes ?? 0)}`}</p>{item.rejection_reason && <p className="mt-1 whitespace-pre-line text-rose-700">Rejection reason: {item.rejection_reason}</p>}</div>,
+            <div key={item.id} className="mt-3 text-sm"><p>{item.attendance_date} · {item.application_no} · {item.status} · Requested {minutesText(item.requested_minutes)}{item.break_preview && ` · Estimated payable ${minutesText(item.break_preview.estimated_payable_minutes)}`}{item.status === 'APPROVED' && ` · Payable ${minutesText(item.final_payable_minutes ?? 0)}`}</p>{item.rejection_reason && <p className="mt-1 whitespace-pre-line text-rose-700">Rejection reason: {item.rejection_reason}</p>}</div>,
           )}
         </section>
       </main>

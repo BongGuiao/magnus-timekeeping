@@ -40,6 +40,67 @@ def _minutes_to_hours(minutes: int) -> Decimal:
     )
 
 
+async def _existing_overtime_meal_deduction(repository, record: OvertimeApplicationRecord) -> bool:
+    application, attendance = record.application, record.attendance
+    if attendance is None or application.overtime_type == "REST_DAY_WORK":
+        return False
+    start, end = attendance.meal_break_out_at, attendance.meal_break_in_at
+    if start is None or end is None:
+        return False
+    break_rules = ((attendance.punch_metadata or {}).get("schedule_context") or {}).get("break_rules") or []
+    if not break_rules and attendance.schedule_template_id:
+        break_rules = await repository.list_break_rules_for_template(attendance.schedule_template_id)
+    meal_rule = next((rule for rule in break_rules if rule.get("break_slot") == "MEAL_BREAK"), None)
+    if meal_rule and meal_rule.get("segment_type") != "UNPAID_BREAK":
+        return False
+    windows = []
+    if attendance.expected_clock_out_at and attendance.effective_clock_out:
+        windows.append((attendance.expected_clock_out_at, attendance.effective_clock_out))
+    if attendance.effective_clock_in and attendance.expected_clock_in_at:
+        pre_start = max(to_utc(start), to_utc(application.requested_start_at), to_utc(attendance.effective_clock_in))
+        pre_end = min(to_utc(end), to_utc(application.requested_end_at), to_utc(attendance.expected_clock_in_at))
+        if pre_end > pre_start:
+            context = (attendance.punch_metadata or {}).get("schedule_context") or {}
+            pre_shift_allowed = context.get("pre_shift_ot_allowed", False)
+            if "pre_shift_ot_allowed" not in context and "ot_eligible" not in context and context.get("schedule_template_id"):
+                pre_shift_allowed = await repository.pre_shift_overtime_allowed(UUID(str(context["schedule_template_id"])))
+            if pre_shift_allowed:
+                windows.append((attendance.effective_clock_in, attendance.expected_clock_in_at))
+    for window_start, window_end in windows:
+        overlap_start = max(to_utc(start), to_utc(application.requested_start_at), to_utc(window_start))
+        overlap_end = min(to_utc(end), to_utc(application.requested_end_at), to_utc(window_end))
+        if overlap_end <= overlap_start:
+            continue
+        night = calculate_night_differential_minutes(actual_clock_in_at=overlap_start, actual_clock_out_at=overlap_end)
+        if application.overtime_type == "NIGHT_DIFFERENTIAL_OVERTIME" and night:
+            return True
+        if application.overtime_type == "REGULAR_OVERTIME" and int((overlap_end - overlap_start).total_seconds() // 60) > night:
+            return True
+    return False
+
+
+async def _overtime_break_preview(repository, record: OvertimeApplicationRecord) -> dict:
+    application = record.application
+    requested = rules.round_overtime_minutes(application.requested_minutes)
+    already_deducted = await _existing_overtime_meal_deduction(repository, record)
+    deduction = 0
+    schedule_date = None
+    schedule_id = None
+    fallback_used = False
+    if requested >= 300 and not already_deducted:
+        deduction, schedule_date, schedule_id, fallback_used = await repository.previous_regular_break(
+            application.employee_id, application.attendance_date,
+        )
+    return {
+        "deduction_minutes": deduction,
+        "already_deducted": already_deducted,
+        "schedule_date": schedule_date.isoformat() if schedule_date else None,
+        "schedule_template_id": str(schedule_id) if schedule_id else None,
+        "fallback_used": fallback_used,
+        "estimated_payable_minutes": rules.round_overtime_minutes(requested - deduction),
+    }
+
+
 def _apply_application_totals(
     attendance: OvertimeAttendance,
     applications: list[OvertimeApplication] | tuple[OvertimeApplication, ...],
@@ -801,8 +862,11 @@ class SubmitOvertimeApplicationUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApp
                 raise ConflictError("This overtime type already has a pending or approved application.")
 
             available_minutes = rules.calculated_minutes(attendance, data.overtime_type)
-            rules.validate_requested_minutes(available_minutes, data.requested_minutes)
-            if data.overtime_type == "REST_DAY_WORK" and data.requested_minutes != available_minutes:
+            requested_minutes = rules.round_overtime_minutes(data.requested_minutes)
+            rules.validate_requested_minutes(available_minutes, requested_minutes)
+            if requested_minutes <= 0:
+                raise RuleViolationError("At least 15 minutes must be requested after rounding.")
+            if data.overtime_type == "REST_DAY_WORK" and requested_minutes != rules.round_overtime_minutes(available_minutes):
                 raise ConflictError("Rest-day work must request the entire punched interval.")
 
             requested_start_at, requested_end_at = rules.resolve_requested_period(
@@ -828,8 +892,8 @@ class SubmitOvertimeApplicationUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApp
                     requested_start_at=requested_start_at,
                     requested_end_at=requested_end_at,
                     potential_ot_minutes=available_minutes,
-                    requested_minutes=data.requested_minutes,
-                    system_validated_minutes=data.requested_minutes,
+                    requested_minutes=requested_minutes,
+                    system_validated_minutes=requested_minutes,
                     overtime_type=data.overtime_type,
                     reason=data.reason,
                     work_accomplished=data.work_accomplished,
@@ -850,6 +914,7 @@ class SubmitOvertimeApplicationUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApp
             )
             await uow.overtime.save_attendance(attendance)
             result = OvertimeApplicationRecord(application, attendance, employee)
+            result.break_preview = await _overtime_break_preview(uow.overtime, result)
 
         self._refresher.request_refresh(data.user_id)
         await self._audit.record(
@@ -861,7 +926,7 @@ class SubmitOvertimeApplicationUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApp
                 "application_no": application.application_no,
                 "attendance_record_id": str(data.attendance_id),
                 "overtime_type": data.overtime_type,
-                "requested_minutes": data.requested_minutes,
+                "requested_minutes": application.requested_minutes,
                 "requested_start_at": application.requested_start_at.isoformat(),
                 "requested_end_at": application.requested_end_at.isoformat(),
             },
@@ -934,8 +999,11 @@ class UpdateOvertimeApplicationUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApp
                 raise ConflictError("A rest-day application already exists for this date. Merge attendance records if needed.")
 
             available_minutes = rules.calculated_minutes(attendance, data.overtime_type)
-            rules.validate_requested_minutes(available_minutes, data.requested_minutes)
-            if data.overtime_type == "REST_DAY_WORK" and data.requested_minutes != available_minutes:
+            requested_minutes = rules.round_overtime_minutes(data.requested_minutes)
+            rules.validate_requested_minutes(available_minutes, requested_minutes)
+            if requested_minutes <= 0:
+                raise RuleViolationError("At least 15 minutes must be requested after rounding.")
+            if data.overtime_type == "REST_DAY_WORK" and requested_minutes != rules.round_overtime_minutes(available_minutes):
                 raise ConflictError("Rest-day work must request the entire punched interval.")
             requested_start_at, requested_end_at = rules.resolve_requested_period(
                 attendance, data.overtime_type, data.requested_start_at, data.requested_end_at
@@ -951,10 +1019,11 @@ class UpdateOvertimeApplicationUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApp
             application.requested_start_at = requested_start_at
             application.requested_end_at = requested_end_at
             application.potential_ot_minutes = available_minutes
-            application.requested_minutes = data.requested_minutes
-            application.system_validated_minutes = data.requested_minutes
+            application.requested_minutes = requested_minutes
+            application.system_validated_minutes = requested_minutes
             application.supervisor_approved_minutes = None
             application.final_payable_minutes = None
+            application.break_policy = None
             application.overtime_type = data.overtime_type
             application.reason = data.reason
             application.work_accomplished = data.work_accomplished
@@ -976,6 +1045,7 @@ class UpdateOvertimeApplicationUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApp
                 attendance, list(await uow.overtime.list_applications_for_attendance(attendance.id))
             )
             await uow.overtime.save_attendance(attendance)
+            record.break_preview = await _overtime_break_preview(uow.overtime, record)
 
         self._refresher.request_refresh(data.user_id)
         await self._audit.record(
@@ -1004,7 +1074,11 @@ class ListMyOvertimeApplicationsInput:
 class ListMyOvertimeApplicationsUseCase(_OvertimeUseCase, BaseUseCase[list[OvertimeApplicationRecord]]):
     async def _execute(self, data: ListMyOvertimeApplicationsInput) -> list[OvertimeApplicationRecord]:
         async with self._uow as uow:
-            return await uow.overtime.list_applications_for_user(data.user_id)
+            records = await uow.overtime.list_applications_for_user(data.user_id)
+            for record in records:
+                if record.application.status == "PENDING":
+                    record.break_preview = await _overtime_break_preview(uow.overtime, record)
+            return records
 
 
 @dataclass
@@ -1023,9 +1097,12 @@ class ListPendingOvertimeApplicationsUseCase(
         self, data: ListPendingOvertimeApplicationsInput
     ) -> list[OvertimeApplicationRecord]:
         async with self._uow as uow:
-            return await uow.overtime.list_pending_applications(
+            records = await uow.overtime.list_pending_applications(
                 data.supervisor_employee_id, data.actor_employee_id, data.hr_admin_ob_access
             )
+            for record in records:
+                record.break_preview = await _overtime_break_preview(uow.overtime, record)
+            return records
 
 
 @dataclass
@@ -1038,6 +1115,9 @@ class DecideOvertimeApplicationInput:
     supervisor_approved_minutes: int
     rejection_reason: str | None = None
     hr_admin_ob_access: bool = False
+    waive_break: bool = False
+    break_waiver_reason: str | None = None
+    expected_break_minutes: int | None = None
 
 
 class DecideOvertimeApplicationUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApplicationRecord]):
@@ -1105,17 +1185,36 @@ class DecideOvertimeApplicationUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApp
                     attendance, application.overtime_type,
                     application.requested_start_at, application.requested_end_at,
                 )
-                if application.requested_minutes != available:
+                if rules.round_overtime_minutes(application.requested_minutes) != rules.round_overtime_minutes(available):
                     raise ConflictError("Attendance has changed; the employee must update the application.")
+            if data.decision == "APPROVED":
+                approved_minutes = rules.round_overtime_minutes(approved_minutes)
             rules.validate_decision(
                 application, employee.id, data.actor_employee_id, data.decision, approved_minutes
             )
+            if data.decision == "APPROVED" and approved_minutes == 0:
+                raise RuleViolationError("At least 15 minutes must be approved after rounding.")
+            preview = await _overtime_break_preview(uow.overtime, record) if data.decision == "APPROVED" else None
+            if preview and data.expected_break_minutes is not None and data.expected_break_minutes != preview["deduction_minutes"]:
+                raise ConflictError("The break deduction changed. Refresh the approval list and review it again.")
+            waiver_reason = (data.break_waiver_reason or "").strip()
+            if data.waive_break and (not preview or not preview["deduction_minutes"] or not waiver_reason):
+                raise RuleViolationError("A break deduction and a reason are required to waive the break.")
+            if len(waiver_reason) > 2000:
+                raise RuleViolationError("The break waiver reason cannot exceed 2000 characters.")
+            deducted = 0 if data.waive_break or preview is None else preview["deduction_minutes"]
+            payable = rules.round_overtime_minutes(approved_minutes - deducted)
+            if data.decision == "APPROVED" and payable == 0:
+                raise RuleViolationError("Approved time after the break must be at least 15 minutes.")
 
             application.status = data.decision
             application.rejection_reason = rejection_reason
             application.approved_by_id = data.actor_id if data.decision == "APPROVED" else None
             application.supervisor_approved_minutes = approved_minutes
-            application.final_payable_minutes = approved_minutes if data.decision == "APPROVED" else 0
+            application.final_payable_minutes = payable if data.decision == "APPROVED" else 0
+            application.break_policy = ({**preview, "waived": data.waive_break,
+                                         "waiver_reason": waiver_reason or None,
+                                         "applied_deduction_minutes": deducted} if preview else None)
             application.updated_by = data.actor_id
             application.row_version += 1
             await uow.overtime.save_application(application)
@@ -1140,6 +1239,7 @@ class DecideOvertimeApplicationUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApp
                 "supervisor_approved_minutes": approved_minutes,
                 "final_payable_minutes": application.final_payable_minutes,
                 "rejection_reason": application.rejection_reason,
+                "break_policy": application.break_policy,
             },
         )
         return record
@@ -1212,6 +1312,7 @@ class ReturnOvertimeApprovalUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApplic
             application.approved_by_id = None
             application.supervisor_approved_minutes = None
             application.final_payable_minutes = None
+            application.break_policy = None
             application.updated_by = data.actor_id
             application.row_version += 1
             await uow.overtime.save_application(application)

@@ -216,6 +216,12 @@ class FakeOvertimeRepository:
         self.break_rule_template_id = schedule_template_id
         return self.schedule_break_rules
 
+    async def previous_regular_break(self, employee_id, work_date):
+        return 60, None, None, True
+
+    async def pre_shift_overtime_allowed(self, schedule_template_id):
+        return False
+
     async def lock_completed_attendance(self, attendance_id, user_id):
         return (self.attendance, self.employee) if self.attendance is not None else None
 
@@ -333,6 +339,11 @@ class OvertimeApplicationInputTests(unittest.TestCase):
 
 
 class OvertimeTotalsTests(unittest.TestCase):
+    def test_rounding_always_floors_to_quarter_hour(self):
+        for value, expected in ((14, 0), (16, 15), (31, 30), (59, 45), (60, 60)):
+            with self.subTest(value=value):
+                self.assertEqual(rules.round_overtime_minutes(value), expected)
+
     def application(self, overtime_type, status, minutes=30, final=None):
         return OvertimeApplication(
             application_no="OT", employee_id=uuid4(), attendance_record_id=uuid4(),
@@ -372,6 +383,38 @@ class OvertimeTotalsTests(unittest.TestCase):
         self.assertEqual(attendance.overtime_request_status, "REJECTED")
         self.assertEqual(attendance.requested_regular_overtime_minutes, 45)
         self.assertEqual(attendance.approved_regular_overtime_minutes, 0)
+
+
+class PreviousOvertimeScheduleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_previous_workday_uses_its_pattern_template_and_unpaid_break(self):
+        employee_id, base_template, monday_template, pattern_id = uuid4(), uuid4(), uuid4(), uuid4()
+        assignment = SimpleNamespace(
+            employee_id=employee_id, effective_from=date(2026, 12, 1), effective_to=None,
+            schedule_template_id=base_template, rest_day_pattern_id=pattern_id,
+        )
+        pattern = SimpleNamespace(id=pattern_id, cycle_length_days=7)
+        friday = SimpleNamespace(pattern_id=pattern_id, cycle_day_no=5, is_workday=True,
+                                 schedule_template_id=monday_template)
+        weekend = [SimpleNamespace(pattern_id=pattern_id, cycle_day_no=day, is_workday=False,
+                                   schedule_template_id=None) for day in (6, 7)]
+        session = SimpleNamespace(scalars=AsyncMock(side_effect=[
+            SimpleNamespace(all=lambda: [assignment]),
+            SimpleNamespace(all=lambda: [pattern]),
+            SimpleNamespace(all=lambda: [friday, *weekend]),
+        ]))
+        repository = SqlAlchemyOvertimeRepository(session)
+        repository.list_break_rules_for_template = AsyncMock(return_value=[
+            {"break_slot": "MEAL_BREAK", "segment_type": "UNPAID_BREAK", "break_minutes": 45},
+        ])
+        self.assertEqual(await repository.previous_regular_break(employee_id, date(2026, 12, 28)),
+                         (45, date(2026, 12, 25), monday_template, False))
+        repository.list_break_rules_for_template.assert_awaited_once_with(monday_template)
+
+    async def test_missing_previous_schedule_uses_one_hour(self):
+        session = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [])))
+        repository = SqlAlchemyOvertimeRepository(session)
+        self.assertEqual(await repository.previous_regular_break(uuid4(), date(2026, 12, 29)),
+                         (60, None, None, True))
 
 
 class SubmitOvertimeApplicationTests(unittest.IsolatedAsyncioTestCase):
@@ -427,6 +470,26 @@ class SubmitOvertimeApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.refresher.request_refresh.assert_called_once_with(self.user_id)
         self.audit.record.assert_awaited_once()
         self.assertEqual(self.audit.record.await_args.kwargs["action"], "SUBMIT")
+
+    async def test_rounds_requested_minutes_and_rejects_less_than_a_quarter_hour(self):
+        record = await self.submit(requested_minutes=31)
+        self.assertEqual(record.application.requested_minutes, 30)
+        self.repository.applications.clear()
+        self.attendance.overtime_request_status = None
+        with self.assertRaisesRegex(RuleViolationError, "15 minutes"):
+            await self.submit(requested_minutes=14)
+
+    async def test_threshold_uses_each_rounded_application(self):
+        self.attendance.regular_overtime_minutes = 315
+        self.attendance.corrected_clock_out_at = self.attendance.expected_clock_out_at + timedelta(minutes=315)
+        record = await self.submit(requested_minutes=299)
+        self.assertEqual(record.application.requested_minutes, 285)
+        self.assertEqual(record.break_preview["deduction_minutes"], 0)
+        self.repository.applications.clear()
+        self.attendance.overtime_request_status = None
+        record = await self.submit(requested_minutes=300)
+        self.assertEqual(record.break_preview["deduction_minutes"], 60)
+        self.assertEqual(record.break_preview["estimated_payable_minutes"], 240)
 
     async def test_period_outside_corrected_punches_is_rejected_before_insert(self):
         with self.assertRaises(RuleViolationError):
@@ -494,7 +557,7 @@ class SubmitOvertimeApplicationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_requested_minutes_cannot_exceed_calculated_minutes(self):
         with self.assertRaisesRegex(RuleViolationError, "calculated 120 minutes"):
-            await self.submit(requested_minutes=121)
+            await self.submit(requested_minutes=135)
 
     async def test_rest_day_requests_entire_corrected_interval_including_breaks(self):
         self.attendance.work_type = "REST"
@@ -689,6 +752,62 @@ class DecideOvertimeApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.refresher.request_refresh.assert_called_once_with(self.repository.employee_user_id)
         self.assertEqual(self.audit.record.await_args.kwargs["action"], "APPROVED")
 
+    async def test_qualifying_break_and_waiver_are_recorded(self):
+        self.application.requested_minutes = 315
+        self.application.requested_end_at = NOW + timedelta(minutes=315)
+        result = await self.decide(minutes=316, expected_break_minutes=60)
+        self.assertEqual(result.application.supervisor_approved_minutes, 315)
+        self.assertEqual(result.application.final_payable_minutes, 255)
+        self.assertEqual(result.application.break_policy["applied_deduction_minutes"], 60)
+        self.application.status = "PENDING"
+        with self.assertRaisesRegex(RuleViolationError, "reason"):
+            await self.decide(minutes=315, waive_break=True)
+        result = await self.decide(minutes=315, waive_break=True, break_waiver_reason="Emergency call")
+        self.assertEqual(result.application.final_payable_minutes, 315)
+        self.assertEqual(result.application.break_policy["waiver_reason"], "Emergency call")
+
+    async def test_schedule_break_and_rounding_apply_to_payable_minutes(self):
+        self.application.requested_minutes = 315
+        self.repository.previous_regular_break = AsyncMock(return_value=(40, date(2026, 10, 9), uuid4(), False))
+        record = await self.decide(minutes=315)
+        self.assertEqual(record.application.final_payable_minutes, 270)
+        self.assertEqual(record.application.break_policy["schedule_date"], "2026-10-09")
+        self.assertFalse(record.application.break_policy["fallback_used"])
+
+    async def test_break_preview_changes_are_not_silently_approved(self):
+        self.application.requested_minutes = 300
+        with self.assertRaisesRegex(ConflictError, "break deduction changed"):
+            await self.decide(minutes=300, expected_break_minutes=0)
+
+    async def test_existing_unpaid_meal_in_overtime_is_not_deducted_twice(self):
+        self.application.requested_minutes = 300
+        self.application.requested_start_at = self.attendance.expected_clock_out_at
+        self.application.requested_end_at = self.attendance.expected_clock_out_at + timedelta(hours=6)
+        self.attendance.corrected_clock_out_at = self.application.requested_end_at
+        self.attendance.meal_break_out_at = self.application.requested_start_at + timedelta(hours=1)
+        self.attendance.meal_break_in_at = self.attendance.meal_break_out_at + timedelta(hours=1)
+        record = await self.decide(minutes=300)
+        self.assertEqual(record.application.final_payable_minutes, 300)
+        self.assertTrue(record.application.break_policy["already_deducted"])
+
+    async def test_legacy_pre_shift_policy_recognizes_existing_meal_deduction(self):
+        template_id = uuid4()
+        self.attendance.corrected_clock_in_at = datetime(2026, 10, 12, 0, tzinfo=timezone.utc)
+        self.attendance.expected_clock_in_at = self.attendance.corrected_clock_in_at + timedelta(hours=6)
+        self.attendance.meal_break_out_at = self.attendance.corrected_clock_in_at + timedelta(hours=1)
+        self.attendance.meal_break_in_at = self.attendance.meal_break_out_at + timedelta(hours=1)
+        self.attendance.punch_metadata = {"schedule_context": {"schedule_template_id": str(template_id)}}
+        self.application.requested_start_at = self.attendance.corrected_clock_in_at
+        self.application.requested_end_at = self.attendance.expected_clock_in_at
+        self.application.requested_minutes = 300
+        self.repository.pre_shift_overtime_allowed = AsyncMock(return_value=True)
+
+        record = await self.decide(minutes=300)
+
+        self.assertEqual(record.application.final_payable_minutes, 300)
+        self.assertTrue(record.application.break_policy["already_deducted"])
+        self.repository.pre_shift_overtime_allowed.assert_awaited_once_with(template_id)
+
     async def test_ob_backed_overtime_uses_normal_approval_without_attendance(self):
         self.application.attendance_record_id = None
         self.application.official_business_request_id = uuid4()
@@ -740,7 +859,7 @@ class DecideOvertimeApplicationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuleViolationError, "positive"):
             await self.decide(minutes=0)
         with self.assertRaisesRegex(RuleViolationError, "cannot exceed the requested"):
-            await self.decide(minutes=61)
+            await self.decide(minutes=75)
 
     async def test_supervisors_cannot_decide_their_own_application(self):
         with self.assertRaises(PermissionDeniedError):
@@ -767,7 +886,7 @@ class DecideOvertimeApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.application.requested_minutes = 600
         self.repository.cutoff = OvertimeCutoff("OCT-1", date(2026, 10, 1), date(2026, 10, 15))
         record = await self.decide(minutes=481)
-        self.assertEqual(record.application.final_payable_minutes, 481)
+        self.assertEqual(record.application.final_payable_minutes, 420)
         self.application.status = "PENDING"
         self.attendance.corrected_clock_out_at += timedelta(minutes=1)
         with self.assertRaisesRegex(RuleViolationError, "entire punched interval"):
@@ -799,9 +918,9 @@ class DecideOvertimeApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.application.requested_minutes = 720
         self.repository.cutoff = OvertimeCutoff("OCT-1", date(2026, 10, 1), date(2026, 10, 15))
         await self.decide(minutes=600)
-        self.assertEqual(self.attendance.approved_night_differential_minutes, 360)
-        self.assertEqual(self.attendance.approved_night_differential_overtime_minutes, 120)
-        self.assertEqual(self.attendance.approved_ot_worked, 2)
+        self.assertEqual(self.attendance.approved_night_differential_minutes, 300)
+        self.assertEqual(self.attendance.approved_night_differential_overtime_minutes, 60)
+        self.assertEqual(self.attendance.approved_ot_worked, 1)
 
 
 class ReturnOvertimeApprovalTests(unittest.IsolatedAsyncioTestCase):
@@ -926,10 +1045,12 @@ class ReturnOvertimeApprovalTests(unittest.IsolatedAsyncioTestCase):
     async def test_repository_records_reason_and_requires_resolved_route(self):
         session = SimpleNamespace(add=MagicMock(), flush=AsyncMock())
         repository = SqlAlchemyOvertimeRepository(session)
+        self.application.break_policy = {"waived": True, "waiver_reason": "Emergency"}
         await repository.record_approval_return(self.application, self.actor_id, "Correction")
         entry = session.add.call_args.args[0]
         self.assertEqual((entry.application_id, entry.actor_id, entry.reason), (self.application.id, self.actor_id, "Correction"))
         self.assertEqual((entry.previous_approved_minutes, entry.previous_payable_minutes), (60, 60))
+        self.assertEqual(entry.previous_break_policy["waiver_reason"], "Emergency")
         with patch("app.attendance.infrastructure.overtime_repository.assign_org_approval", new=AsyncMock()) as route:
             await repository.assign_return_approver(self.application.id, self.employee.id, self.actor_id, NOW.date())
         self.assertEqual(route.await_args.kwargs["permission_code"], "overtime.approve_team")

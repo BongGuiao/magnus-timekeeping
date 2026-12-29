@@ -30,6 +30,9 @@ _CATEGORY_FIELDS = {
     ),
 }
 
+def round_overtime_minutes(minutes: int) -> int:
+    return max(0, minutes) // 15 * 15
+
 
 def validate_cutoff(cutoff: Optional[OvertimeCutoff], work_date: Optional[date] = None) -> OvertimeCutoff:
     if cutoff is None:

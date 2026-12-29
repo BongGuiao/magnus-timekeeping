@@ -5,6 +5,10 @@ export interface OvertimePeriod {
   requested_end_at: string
 }
 
+export function roundOvertimeMinutes(minutes: number): number {
+  return Math.floor(Math.max(0, minutes) / 15) * 15
+}
+
 // datetime-local has no timezone; all overtime form values represent Philippine time.
 export function philippineDateTime(value: string | null | undefined, roundUp = false): string {
   if (!value) return ''

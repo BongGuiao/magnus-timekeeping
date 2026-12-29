@@ -1,5 +1,5 @@
 from dataclasses import fields
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Optional, Sequence
 from uuid import UUID
 
@@ -33,7 +33,10 @@ from app.auth.infrastructure.approval_routing import (
 )
 from app.filemaintenance.employees.infrastructure.db_model import EmployeeModel, EmploymentAssignmentModel
 from app.filemaintenance.payroll_cutoffs.infrastructure.db_model import PayrollCutoffModel
-from app.filemaintenance.schedule.infrastructure.db_model import ScheduleSegmentModel
+from app.filemaintenance.schedule.infrastructure.db_model import (
+    EmployeeScheduleAssignmentModel, RestDayPatternDayModel, RestDayPatternModel, ScheduleSegmentModel,
+    ScheduleTemplateModel,
+)
 
 _ATTENDANCE_OVERTIME_FIELDS = (
     "calculated_ot_minutes",
@@ -68,6 +71,7 @@ _APPLICATION_DECISION_FIELDS = (
     "approved_by_id",
     "supervisor_approved_minutes",
     "final_payable_minutes",
+    "break_policy",
     "updated_by",
     "row_version",
 )
@@ -316,6 +320,68 @@ class SqlAlchemyOvertimeRepository:
             for segment in segments
         ]
 
+    async def previous_regular_break(
+        self, employee_id: UUID, work_date: date,
+    ) -> tuple[int, date | None, UUID | None, bool]:
+        assignments = (await self._session.scalars(
+            select(EmployeeScheduleAssignmentModel)
+            .where(
+                EmployeeScheduleAssignmentModel.employee_id == employee_id,
+                EmployeeScheduleAssignmentModel.is_active.is_(True),
+                EmployeeScheduleAssignmentModel.status == "APPROVED",
+                EmployeeScheduleAssignmentModel.effective_from < work_date,
+            )
+            .order_by(EmployeeScheduleAssignmentModel.effective_from.desc(),
+                      EmployeeScheduleAssignmentModel.created_at.desc())
+        )).all()
+        if not assignments:
+            return 60, None, None, True
+        pattern_ids = {item.rest_day_pattern_id for item in assignments if item.rest_day_pattern_id}
+        patterns = {}
+        days = {}
+        if pattern_ids:
+            patterns = {item.id: item for item in (await self._session.scalars(
+                select(RestDayPatternModel).where(RestDayPatternModel.id.in_(pattern_ids))
+            )).all()}
+            days = {(item.pattern_id, item.cycle_day_no): item for item in (await self._session.scalars(
+                select(RestDayPatternDayModel).where(RestDayPatternDayModel.pattern_id.in_(pattern_ids))
+            )).all()}
+        day = work_date - timedelta(days=1)
+        first_date = min(item.effective_from for item in assignments)
+        while day >= first_date:
+            assignment = next((item for item in assignments if item.effective_from <= day
+                               and (item.effective_to is None or day <= item.effective_to)), None)
+            if assignment:
+                template_id = assignment.schedule_template_id
+                is_workday = True
+                if assignment.rest_day_pattern_id:
+                    pattern = patterns.get(assignment.rest_day_pattern_id)
+                    if pattern is None:
+                        raise RuntimeError("The assigned rest-day pattern could not be loaded.")
+                    cycle = (day.weekday() + 1 if pattern.cycle_length_days == 7 else
+                             (day - assignment.effective_from).days % pattern.cycle_length_days + 1)
+                    pattern_day = days.get((pattern.id, cycle))
+                    if pattern_day is None:
+                        raise RuntimeError("The assigned rest-day pattern is missing a cycle day.")
+                    is_workday = pattern_day.is_workday
+                    template_id = pattern_day.schedule_template_id or template_id
+                if is_workday:
+                    rules = await self.list_break_rules_for_template(template_id)
+                    unpaid = [rule["break_minutes"] for rule in rules
+                              if rule["break_slot"] == "MEAL_BREAK"
+                              and rule["segment_type"] == "UNPAID_BREAK"]
+                    return (sum(unpaid) if unpaid else 60), day, template_id, not bool(unpaid)
+            if day == first_date:
+                break
+            day -= timedelta(days=1)
+        return 60, None, None, True
+
+    async def pre_shift_overtime_allowed(self, schedule_template_id: UUID) -> bool:
+        template = await self._session.get(ScheduleTemplateModel, schedule_template_id)
+        if template is None:
+            raise RuntimeError("The employee's assigned schedule template could not be loaded.")
+        return template.pre_shift_ot_allowed
+
     async def lock_completed_attendance(
         self, attendance_id: UUID, user_id: UUID
     ) -> Optional[tuple[OvertimeAttendance, AttendanceEmployee]]:
@@ -421,6 +487,7 @@ class SqlAlchemyOvertimeRepository:
             application_id=application.id, actor_id=actor_id, reason=reason,
             previous_approved_minutes=application.supervisor_approved_minutes,
             previous_payable_minutes=application.final_payable_minutes,
+            previous_break_policy=application.break_policy,
         ))
         await self._session.flush()
 

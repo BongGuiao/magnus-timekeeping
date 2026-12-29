@@ -109,6 +109,7 @@ class OvertimeApplication:
     updated_by: Optional[UUID] = None
     approved_by_id: Optional[UUID] = None
     official_business_request_id: Optional[UUID] = None
+    break_policy: Optional[dict[str, Any]] = None
     row_version: int = 1
     id: Optional[UUID] = None
 
@@ -121,3 +122,4 @@ class OvertimeApplicationRecord:
     attendance: Optional[OvertimeAttendance]
     employee: AttendanceEmployee
     official_business_approved: bool = False
+    break_preview: Optional[dict[str, Any]] = None

@@ -43,6 +43,9 @@ class OvertimeApplicationDecisionSchema(BaseModel):
     decision: Literal["APPROVED", "REJECTED"]
     supervisor_approved_minutes: int = Field(default=0, ge=0)
     rejection_reason: str | None = None
+    waive_break: bool = False
+    break_waiver_reason: str | None = Field(default=None, max_length=2000)
+    expected_break_minutes: int | None = Field(default=None, ge=0)
 
     model_config = ConfigDict(extra="forbid")
 
@@ -68,6 +71,8 @@ class OvertimeApplicationSchema(BaseModel):
     system_validated_minutes: int | None
     supervisor_approved_minutes: int | None
     final_payable_minutes: int | None
+    break_preview: dict | None = None
+    break_policy: dict | None = None
     overtime_type: OvertimeApplicationType
     reason: str
     rejection_reason: str | None = None

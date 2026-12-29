@@ -691,11 +691,14 @@ function OperationalDashboard({ employeeName, onNavigate, onLoggedOut }: Props) 
     decision: 'APPROVED' | 'REJECTED',
     approvedMinutes: number,
     rejectionReason?: string,
+    waiveBreak?: boolean,
+    breakWaiverReason?: string,
+    expectedBreakMinutes?: number,
   ) {
     setSavingOvertimeRequestId(applicationId)
     setOvertimeRequestsError(null)
     try {
-      await decideOvertimeApplication(applicationId, decision, approvedMinutes, rejectionReason)
+      await decideOvertimeApplication(applicationId, decision, approvedMinutes, rejectionReason, waiveBreak, breakWaiverReason, expectedBreakMinutes)
       setPendingOvertimeRequests((current) => current.filter((request) => request.id !== applicationId))
     } catch (error) {
       setOvertimeRequestsError(

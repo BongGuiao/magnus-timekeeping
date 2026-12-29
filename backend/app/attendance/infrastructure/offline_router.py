@@ -1,7 +1,8 @@
 import base64
 import binascii
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from anyio import to_thread
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -17,6 +18,7 @@ from app.attendance.infrastructure.offline_gateway import (
 )
 from app.attendance.infrastructure.http_errors import http_errors
 from app.attendance.infrastructure.offline_models import OfflinePunchEventModel
+from app.attendance.infrastructure.db_model import AttendanceModel
 from app.auth.infrastructure.db_model import UserModel
 from app.auth.application.authorization import GetCurrentAuthorizationUseCase
 from app.auth.infrastructure.dependencies import get_current_authorization_use_case, get_current_user_claims
@@ -277,3 +279,41 @@ async def offline_event_photo(
             raise HTTPException(404, "No retained review photo is available.")
         return Response(photo_cipher().decrypt(event.encrypted_photo), media_type="image/jpeg",
                         headers={"Cache-Control": "no-store"})
+
+
+@router.get("/events/{event_id}/attendance")
+async def offline_event_attendance(
+    event_id: UUID, actor: OfflineReviewActor = Depends(get_offline_review_actor),
+    uow: GenUnitOfWork = Depends(get_unit_of_work),
+):
+    async with uow:
+        if uow.session is None:
+            raise RuntimeError("Offline review requires an active transaction.")
+        event = await uow.session.get(OfflinePunchEventModel, event_id)
+        if event is None:
+            raise HTTPException(404, "Offline event not found.")
+        with http_errors():
+            await require_offline_event_access(uow.session, actor, event)
+        today = datetime.now(ZoneInfo("Asia/Manila")).date()
+        start = today - timedelta(days=7)
+        records = (await uow.session.scalars(
+            select(AttendanceModel)
+            .where(AttendanceModel.user_id == event.user_id,
+                   AttendanceModel.work_date >= start, AttendanceModel.work_date <= today)
+            .order_by(AttendanceModel.work_date.desc(), AttendanceModel.clock_in_at.desc())
+        )).all()
+        return ResponseEnvelope(data={
+            "from_date": start, "to_date": today,
+            "records": [{
+                "id": str(record.id), "work_date": record.work_date,
+                "record_status": record.record_status, "is_absent": record.is_absent,
+                "clock_in_at": record.corrected_clock_in_at or record.clock_in_at,
+                "clock_out_at": record.corrected_clock_out_at or record.clock_out_at,
+                "clock_in_corrected": record.corrected_clock_in_at is not None,
+                "clock_out_corrected": record.corrected_clock_out_at is not None,
+                "first_break_out_at": record.first_break_out_at, "first_break_in_at": record.first_break_in_at,
+                "meal_break_out_at": record.meal_break_out_at, "meal_break_in_at": record.meal_break_in_at,
+                "second_break_out_at": record.second_break_out_at, "second_break_in_at": record.second_break_in_at,
+                "ot_break_out_at": record.ot_break_out_at, "ot_break_in_at": record.ot_break_in_at,
+            } for record in records],
+        })

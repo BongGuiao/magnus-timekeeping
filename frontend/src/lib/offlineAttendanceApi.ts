@@ -15,6 +15,31 @@ export interface OfflineReviewEvent {
   payload: { latitude: number; longitude: number; accuracy: number; device_uuid: string }
 }
 
+export interface OfflineAttendanceRecord {
+  id: string
+  work_date: string
+  record_status: string
+  is_absent: boolean
+  clock_in_at: string | null
+  clock_out_at: string | null
+  clock_in_corrected: boolean
+  clock_out_corrected: boolean
+  first_break_out_at: string | null
+  first_break_in_at: string | null
+  meal_break_out_at: string | null
+  meal_break_in_at: string | null
+  second_break_out_at: string | null
+  second_break_in_at: string | null
+  ot_break_out_at: string | null
+  ot_break_in_at: string | null
+}
+
+export interface OfflineReviewAttendance {
+  from_date: string
+  to_date: string
+  records: OfflineAttendanceRecord[]
+}
+
 export type OfflineAuditScope = 'auditor' | 'hr' | 'team'
 export type OfflineAuditState = 'all' | 'pending' | 'closed' | 'accepted' | 'rejected'
 
@@ -87,6 +112,17 @@ export async function fetchOfflineReviewEvents(employeeCode = ''): Promise<Offli
         ...(employeeCode.trim() ? { employee_code: employeeCode.trim() } : {}),
       },
     })
+    return response.data.data
+  } catch (error) {
+    return rethrow(error)
+  }
+}
+
+export async function fetchOfflineReviewAttendance(eventId: string): Promise<OfflineReviewAttendance> {
+  try {
+    const response = await apiClient.get<ApiSuccessEnvelope<OfflineReviewAttendance>>(
+      `/attendance/offline/events/${encodeURIComponent(eventId)}/attendance`,
+    )
     return response.data.data
   } catch (error) {
     return rethrow(error)

@@ -1,6 +1,12 @@
 import { useState } from 'react'
-import { approveOfflineEvent, disapproveOfflineEvent, fetchOfflineReviewEvents, type OfflineReviewEvent } from '../../lib/offlineAttendanceApi'
+import { approveOfflineEvent, disapproveOfflineEvent, fetchOfflineReviewAttendance, fetchOfflineReviewEvents, type OfflineReviewAttendance, type OfflineReviewEvent } from '../../lib/offlineAttendanceApi'
 import { apiClient } from '../../lib/apiClient'
+
+type AttendanceView = { open: boolean; loading: boolean; data?: OfflineReviewAttendance; error?: string }
+
+function formatPunch(value: string | null, corrected = false) {
+  return value ? `${new Date(value).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })}${corrected ? ' (corrected)' : ''}` : '—'
+}
 
 export default function OfflineAttendanceReviewPanel() {
   const [events, setEvents] = useState<OfflineReviewEvent[]>([])
@@ -11,6 +17,7 @@ export default function OfflineAttendanceReviewPanel() {
   const [confirmed, setConfirmed] = useState<Record<string, boolean>>({})
   const [success, setSuccess] = useState<string | null>(null)
   const [employeeCode, setEmployeeCode] = useState('')
+  const [attendance, setAttendance] = useState<Record<string, AttendanceView>>({})
 
   async function load() {
     setOpened(true)
@@ -67,6 +74,23 @@ export default function OfflineAttendanceReviewPanel() {
     }
   }
 
+  async function viewAttendance(eventId: string) {
+    if (attendance[eventId]?.open) {
+      setAttendance((current) => ({ ...current, [eventId]: { ...current[eventId], open: false } }))
+      return
+    }
+    setAttendance((current) => ({ ...current, [eventId]: { open: true, loading: true } }))
+    try {
+      const data = await fetchOfflineReviewAttendance(eventId)
+      setAttendance((current) => ({ ...current, [eventId]: { open: true, loading: false, data } }))
+    } catch (loadError) {
+      setAttendance((current) => ({ ...current, [eventId]: {
+        open: true, loading: false,
+        error: loadError instanceof Error ? loadError.message : 'Could not load attendance.',
+      } }))
+    }
+  }
+
   return (
     <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
       <div className="flex items-center justify-between gap-3">
@@ -86,10 +110,39 @@ export default function OfflineAttendanceReviewPanel() {
       {error && <p role="alert" className="mt-3 text-sm text-rose-700">{error}</p>}
       {success && <p role="status" className="mt-3 text-sm text-emerald-700">{success}</p>}
       {opened && !busy && !error && events.length === 0 && <p className="mt-3 text-sm text-slate-500">No pending offline review events.</p>}
-      {events.map((event) => (
+      {events.map((event) => {
+        const attendanceView = attendance[event.event_id]
+        const attendanceData = attendanceView?.data
+        return (
         <article key={event.event_id} className="mt-4 rounded-xl border border-slate-200 p-4">
           <h3 className="font-bold text-slate-800">{event.action.replaceAll('_', ' ')}</h3>
           <p className="mt-1 text-sm font-semibold text-slate-700">Employee code: {event.employee_code ?? 'Unavailable'}</p>
+          <button type="button" disabled={attendanceView?.loading}
+            aria-expanded={attendanceView?.open ?? false}
+            onClick={() => void viewAttendance(event.event_id)}
+            className="mt-1 text-sm font-bold text-sky-700 disabled:opacity-50">
+            {attendanceView?.loading ? 'Loading attendance...' : attendanceView?.open ? 'Hide attendance' : 'View attendance'}
+          </button>
+          {attendanceView?.open && (
+            <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+              {attendanceView.loading && <p role="status">Loading attendance...</p>}
+              {attendanceView.error && <p role="alert">{attendanceView.error}</p>}
+              {attendanceData && <>
+                <p className="font-semibold">Attendance from {attendanceData.from_date} to {attendanceData.to_date} (Philippine time)</p>
+                {attendanceData.records.length === 0 && <p className="mt-2">No attendance records for this period.</p>}
+                {attendanceData.records.map((record) => (
+                  <div key={record.id} className="mt-3 border-t border-slate-200 pt-2">
+                    <p className="font-semibold">{record.work_date} | {record.record_status}{record.is_absent ? ' | Absent' : ''}</p>
+                    <p>Clock in: {formatPunch(record.clock_in_at, record.clock_in_corrected)} | Clock out: {formatPunch(record.clock_out_at, record.clock_out_corrected)}</p>
+                    <p>First break: {formatPunch(record.first_break_out_at)} – {formatPunch(record.first_break_in_at)}</p>
+                    <p>Meal break: {formatPunch(record.meal_break_out_at)} – {formatPunch(record.meal_break_in_at)}</p>
+                    <p>Second break: {formatPunch(record.second_break_out_at)} – {formatPunch(record.second_break_in_at)}</p>
+                    <p>OT break: {formatPunch(record.ot_break_out_at)} – {formatPunch(record.ot_break_in_at)}</p>
+                  </div>
+                ))}
+              </>}
+            </div>
+          )}
           <p className="mt-1 text-xs font-medium text-slate-500">Offline queue sequence: {event.sequence}</p>
           <p className="mt-1 break-all text-xs text-slate-500">Employee user ID: {event.user_id} | Device: {event.payload.device_uuid}</p>
           <p className="mt-1 text-sm text-slate-600">Captured (Philippine time): {new Date(event.captured_at).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })} | Received: {new Date(event.received_at).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })}</p>
@@ -114,7 +167,7 @@ export default function OfflineAttendanceReviewPanel() {
           <button type="button" disabled={busy || !confirmed[event.event_id] || !notes[event.event_id]?.trim()} onClick={() => void finish(event.event_id)}
             className="mt-2 rounded-lg border border-rose-700 px-4 py-2 text-sm font-semibold text-rose-800 transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50">Disapprove - do not apply</button>
         </article>
-      ))}
+      )})}
       {events.length === 50 && <p className="mt-3 text-sm text-slate-500">Showing the earliest 50 events. Review these and refresh to load the next events.</p>}
     </section>
   )

@@ -449,6 +449,18 @@ export interface OvertimeApplication {
   system_validated_minutes: number | null
   supervisor_approved_minutes: number | null
   final_payable_minutes: number | null
+  break_preview: {
+    deduction_minutes: number
+    already_deducted: boolean
+    schedule_date: string | null
+    fallback_used: boolean
+    estimated_payable_minutes: number
+  } | null
+  break_policy: {
+    applied_deduction_minutes: number
+    waived: boolean
+    waiver_reason: string | null
+  } | null
   overtime_type: OvertimeApplicationType
   reason: string
   rejection_reason?: string | null
@@ -514,11 +526,15 @@ export async function decideOvertimeApplication(
   decision: 'APPROVED' | 'REJECTED',
   supervisorApprovedMinutes: number,
   rejectionReason?: string,
+  waiveBreak = false,
+  breakWaiverReason?: string,
+  expectedBreakMinutes?: number,
 ): Promise<OvertimeApplication> {
   try {
     const response = await apiClient.post<ApiSuccessEnvelope<OvertimeApplication>>(
       `/attendance/overtime-applications/${encodeURIComponent(applicationId)}/decision`,
-      { decision, supervisor_approved_minutes: supervisorApprovedMinutes, rejection_reason: rejectionReason },
+      { decision, supervisor_approved_minutes: supervisorApprovedMinutes, rejection_reason: rejectionReason,
+        waive_break: waiveBreak, break_waiver_reason: breakWaiverReason, expected_break_minutes: expectedBreakMinutes },
     )
     return response.data.data
   } catch (err) {

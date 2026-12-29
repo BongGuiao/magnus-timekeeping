@@ -302,6 +302,7 @@ class OvertimeApplicationModel(Base):
     supervisor_approved_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     approved_by_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
     final_payable_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    break_policy: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     overtime_type: Mapped[str] = mapped_column(String(30), nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -347,6 +348,7 @@ class OvertimeApprovalReturnModel(Base):
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     previous_approved_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     previous_payable_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    previous_break_policy: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     returned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 

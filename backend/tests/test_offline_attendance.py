@@ -371,7 +371,9 @@ class OfflineApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn([other_user.id], list(parameters.values()))
 
     async def test_photo_and_disapproval_use_the_same_event_scope(self):
-        from app.attendance.infrastructure.offline_router import ReviewSchema, offline_event_photo, disapprove_offline_event
+        from app.attendance.infrastructure.offline_router import (
+            ReviewSchema, offline_event_attendance, offline_event_photo, disapprove_offline_event,
+        )
         from app.auth.infrastructure.approval_routing import OrgUnitApprover
         from fastapi import HTTPException
 
@@ -381,12 +383,44 @@ class OfflineApprovalTests(unittest.IsolatedAsyncioTestCase):
             for operation in (
                 offline_event_photo(self.event.id, actor, FakeUow(self.session)),
                 disapprove_offline_event(self.event.id, ReviewSchema(notes="Incorrect punch"), actor, FakeUow(self.session)),
+                offline_event_attendance(self.event.id, actor, FakeUow(self.session)),
             ):
                 with self.assertRaises(HTTPException) as error:
                     await operation
                 self.assertEqual(error.exception.status_code, 403)
         self.assertIsNone(self.event.reviewed_at)
         self.assertIsNotNone(self.event.encrypted_photo)
+
+    async def test_review_attendance_is_scoped_to_event_user_and_philippine_week(self):
+        from app.attendance.infrastructure.offline_router import offline_event_attendance
+        from fastapi import HTTPException
+
+        raw = datetime(2026, 12, 28, 0, tzinfo=timezone.utc)
+        corrected = raw + timedelta(minutes=5)
+        record = SimpleNamespace(
+            id=uuid4(), work_date=raw.date(), record_status="VALID", is_absent=False,
+            clock_in_at=raw, corrected_clock_in_at=corrected, clock_out_at=None, corrected_clock_out_at=None,
+            first_break_out_at=None, first_break_in_at=None, meal_break_out_at=None, meal_break_in_at=None,
+            second_break_out_at=None, second_break_in_at=None, ot_break_out_at=None, ot_break_in_at=None,
+        )
+        self.session.scalars = AsyncMock(return_value=SimpleNamespace(all=lambda: [record]))
+        with patch("app.attendance.infrastructure.offline_router.datetime") as clock:
+            clock.now.return_value = datetime(2026, 12, 29, 0, 30, tzinfo=timezone(timedelta(hours=8)))
+            result = await offline_event_attendance(self.event.id, self.actor, FakeUow(self.session))
+        params = self.session.scalars.await_args.args[0].compile().params.values()
+        self.assertIn(self.user.id, params)
+        self.assertIn(datetime(2026, 12, 22).date(), params)
+        self.assertIn(datetime(2026, 12, 29).date(), params)
+        self.assertEqual(result.data["records"][0]["clock_in_at"], corrected)
+        self.assertTrue(result.data["records"][0]["clock_in_corrected"])
+        self.assertIsNone(result.data["records"][0]["clock_out_at"])
+        self.session.scalars.reset_mock()
+        with self.assertRaises(HTTPException) as error:
+            await offline_event_attendance(
+                self.event.id, OfflineReviewActor(self.user.id, self.user.employee_id, True), FakeUow(self.session),
+            )
+        self.assertEqual(error.exception.status_code, 403)
+        self.session.scalars.assert_not_awaited()
 
     async def test_disapproval_records_reason_and_never_applies_attendance(self):
         from app.attendance.infrastructure.offline_router import ReviewSchema, disapprove_offline_event
