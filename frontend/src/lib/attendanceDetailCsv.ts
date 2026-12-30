@@ -1,4 +1,5 @@
 import type { AttendanceDetailReportRecord } from './attendanceReportApi'
+import { roundOvertimeMinutes } from './overtimePeriod'
 
 const HEADERS = [
   'Work date',
@@ -103,9 +104,9 @@ export function attendanceDetailCsv(records: AttendanceDetailReportRecord[]): st
       hours(record.worked_minutes),
       hours(record.late_minutes),
       hours(record.undertime_minutes),
-      hours(record.regular_overtime_minutes),
+      hours(roundOvertimeMinutes(record.regular_overtime_minutes)),
       hours(record.night_differential_minutes),
-      hours(record.night_differential_overtime_minutes),
+      hours(roundOvertimeMinutes(record.night_differential_overtime_minutes)),
       hours(approvedOvertimeMinutes(record)),
       leave,
       overtime,

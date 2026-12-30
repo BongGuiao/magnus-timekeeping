@@ -17,6 +17,7 @@ import {
 } from '../lib/attendanceMergeApi'
 import type { AttendanceMergeAudit } from '../lib/attendanceMergeApi'
 import { attendanceDetailCsv, attendanceDetailFilename } from '../lib/attendanceDetailCsv'
+import { roundOvertimeMinutes } from '../lib/overtimePeriod'
 import {
   getAvailableRoleCodes,
   getSelectedDashboardRole,
@@ -119,7 +120,9 @@ function AttendanceDetailReport({ employeeName, onNavigate, onLoggedOut }: Props
   const daysWithPunches = records.filter((record) => record.clock_in_at && record.clock_out_at).length
   const totalRegularMinutes = records.reduce((total, record) => total + (record.worked_minutes ?? 0), 0)
   const totalPotentialOvertimeMinutes = records.reduce(
-    (total, record) => total + record.regular_overtime_minutes + record.night_differential_overtime_minutes,
+    (total, record) => total
+      + roundOvertimeMinutes(record.regular_overtime_minutes)
+      + roundOvertimeMinutes(record.night_differential_overtime_minutes),
     0,
   )
   const totalNightDifferentialMinutes = records.reduce(
@@ -326,7 +329,8 @@ function AttendanceDetailReport({ employeeName, onNavigate, onLoggedOut }: Props
           </p>
           <p className="mt-1 text-xs text-slate-500">
             Time values are shown in hours. Potential overtime and night differential are attendance-based estimates,
-            not confirmed payable amounts. Approved overtime requests are listed separately.
+            not confirmed payable amounts. Potential Regular OT and ND OT are each rounded down to 15-minute increments;
+            night differential is exact. Approved overtime requests are listed separately.
           </p>
         </header>
 
@@ -681,20 +685,20 @@ function AttendanceDetailReport({ employeeName, onNavigate, onLoggedOut }: Props
                     </td>
                     <td className="px-4 py-3">
                       <div className="line-clamp-2 text-xs">
-                        {record.work_type !== 'REST' && (record.regular_overtime_minutes > 0
-                          || record.night_differential_overtime_minutes > 0) && (
+                        {record.work_type !== 'REST' && (roundOvertimeMinutes(record.regular_overtime_minutes) > 0
+                          || roundOvertimeMinutes(record.night_differential_overtime_minutes) > 0) && (
                           <div className="whitespace-nowrap">
-                            {record.regular_overtime_minutes > 0 && (
+                            {roundOvertimeMinutes(record.regular_overtime_minutes) > 0 && (
                               <span className="font-semibold text-emerald-700">
-                                Regular OT {formatHours(record.regular_overtime_minutes)}
+                                Regular OT {formatHours(roundOvertimeMinutes(record.regular_overtime_minutes))}
                               </span>
                             )}
-                            {record.regular_overtime_minutes > 0
-                              && record.night_differential_overtime_minutes > 0
+                            {roundOvertimeMinutes(record.regular_overtime_minutes) > 0
+                              && roundOvertimeMinutes(record.night_differential_overtime_minutes) > 0
                               && ' · '}
-                            {record.night_differential_overtime_minutes > 0 && (
+                            {roundOvertimeMinutes(record.night_differential_overtime_minutes) > 0 && (
                               <span className="font-semibold text-emerald-700">
-                                ND OT {formatHours(record.night_differential_overtime_minutes)}
+                                ND OT {formatHours(roundOvertimeMinutes(record.night_differential_overtime_minutes))}
                               </span>
                             )}
                           </div>
