@@ -743,6 +743,7 @@ class CalculateEmployeeCutoffResultsUseCase:
         entities = []
         for result_model, employee, cutoff, operational_group, finalized_at, locked_at in result.all():
             entity = GenericMapper.to_entity(result_model, EmployeeCutoffResultEntity)
+            entity.employee_code = employee.employee_no
             entity.employee_name = employee.preferred_name or " ".join(
                 part
                 for part in (
@@ -792,6 +793,7 @@ class CalculateEmployeeCutoffResultsUseCase:
             entities: list[EmployeeCutoffResultEntity] = []
             for result_model, employee, cutoff, operational_group, finalized_at, locked_at in result.all():
                 entity = GenericMapper.to_entity(result_model, EmployeeCutoffResultEntity)
+                entity.employee_code = employee.employee_no
                 entity.employee_name = employee.preferred_name or " ".join(
                     part
                     for part in (
@@ -867,6 +869,7 @@ class CalculateEmployeeCutoffResultsUseCase:
                     continue
                 seen_result_ids.add(result_model.id)
                 entity = GenericMapper.to_entity(result_model, EmployeeCutoffResultEntity)
+                entity.employee_code = employee.employee_no
                 entity.employee_name = employee.preferred_name or " ".join(
                     part
                     for part in (
@@ -911,6 +914,7 @@ class CalculateEmployeeCutoffResultsUseCase:
             entities: list[EmployeeCutoffResultEntity] = []
             for result_model, employee, cutoff, operational_group, finalized_at, locked_at in result.all():
                 entity = GenericMapper.to_entity(result_model, EmployeeCutoffResultEntity)
+                entity.employee_code = employee.employee_no
                 entity.employee_name = employee.preferred_name or " ".join(
                     part
                     for part in (

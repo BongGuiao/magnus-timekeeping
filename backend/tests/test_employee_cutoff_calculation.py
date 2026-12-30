@@ -1,5 +1,5 @@
 import unittest
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import date, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, select, text
 
 from app.filemaintenance.leaves.infrastructure.leave_records_db_model import LeaveApplicationModel
 from app.filemaintenance.payroll_cutoffs.application.use_case import (
+    CalculateEmployeeCutoffResultsUseCase,
     _effective_approved_hours,
     _leave_overlaps_period,
     _with_fallback_schedule_templates,
@@ -839,6 +840,35 @@ class EmployeeCutoffCalculationTests(unittest.TestCase):
 
         self.assertEqual(totals[0].regular_minutes, 0)
         self.assertEqual(totals[0].incomplete_time_source_count, 1)
+
+
+class CutoffResultEmployeeCodeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_saved_results_include_employee_code_not_internal_id(self) -> None:
+        employee_id = uuid4()
+        cutoff_id = uuid4()
+        fields = (
+            "scheduled_days", "paid_days", "regular_minutes", "late_minutes",
+            "undertime_minutes", "absence_minutes", "paid_leave_minutes", "unpaid_leave_minutes",
+            "ordinary_ot_minutes", "rest_day_minutes", "rest_day_ot_minutes",
+            "special_day_minutes", "special_day_ot_minutes", "holiday_minutes",
+            "holiday_ot_minutes", "night_regular_minutes", "night_ot_minutes",
+            "official_business_minutes",
+        )
+        result_model = {"employee_id": employee_id, "cutoff_id": cutoff_id, **dict.fromkeys(fields, 0)}
+        employee = SimpleNamespace(
+            employee_no="EMP-0006", preferred_name=None, first_name="Philip",
+            middle_name=None, last_name="Warren", suffix=None,
+        )
+        cutoff = SimpleNamespace(cutoff_code="0105", period_start=date(2026, 12, 21), period_end=date(2027, 1, 5))
+        rows = SimpleNamespace(all=lambda: [(result_model, employee, cutoff, None, None, None)])
+        session = SimpleNamespace(execute=AsyncMock(return_value=rows))
+
+        results = await CalculateEmployeeCutoffResultsUseCase(None)._load_results_with_employee_names(
+            session, cutoff_id
+        )
+
+        self.assertEqual(asdict(results[0])["employee_code"], "EMP-0006")
+        self.assertEqual(results[0].employee_id, employee_id)
 
 
 class AttendanceSourceFallbackTests(unittest.IsolatedAsyncioTestCase):

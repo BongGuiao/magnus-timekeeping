@@ -19,6 +19,7 @@ const cutoff = {
 }
 const result = {
   employee_id: 'employee-1',
+  employee_code: 'EMP-0006',
   employee_name: 'Warren, Philip',
   scheduled_days: 10,
   paid_days: 9,
@@ -51,8 +52,10 @@ const result = {
 test('payroll cutoff results CSV includes cutoff metadata and the displayed time totals', () => {
   const csv = moduleExports.payrollCutoffResultsCsv(cutoff, '01 ADMIN — Admin Group', [result])
   assert.ok(csv.startsWith('\uFEFF'))
-  assert.ok(csv.includes('Cutoff code,Payroll group,Period start,Period end,Employee ID,Employee'))
+  assert.ok(csv.includes('Cutoff code,Payroll group,Period start,Period end,Employee code,Employee'))
   assert.ok(csv.includes('01 ADMIN — Admin Group'))
+  assert.ok(csv.includes(',EMP-0006,"Warren, Philip"'))
+  assert.ok(!csv.includes('employee-1'))
   assert.ok(csv.includes('"Warren, Philip"'))
   assert.ok(csv.includes(',10,9,9.00,0.25,0.00,1.00,0.50,0.00,1.50'))
   assert.ok(csv.includes('Regular holiday rest day (hours)'))
@@ -62,10 +65,21 @@ test('payroll cutoff results CSV includes cutoff metadata and the displayed time
   assert.match(csv, /\r\n$/)
 })
 
+test('payroll export reports a missing employee code instead of using the internal ID', () => {
+  assert.throws(
+    () => moduleExports.payrollCutoffResultsCsv(cutoff, 'Admin Group', [{ ...result, employee_code: null }]),
+    /employee code is unavailable/,
+  )
+})
+
 test('formula-like values block a spreadsheet-dangerous payroll export', () => {
   assert.throws(
     () => moduleExports.payrollCutoffResultsCsv(cutoff, 'Admin Group', [{ ...result, employee_name: '=HYPERLINK("https://example.invalid")' }]),
     /Employee.*spreadsheet formula/,
+  )
+  assert.throws(
+    () => moduleExports.payrollCutoffResultsCsv(cutoff, 'Admin Group', [{ ...result, employee_code: '=1+1' }]),
+    /Employee code.*spreadsheet formula/,
   )
 })
 

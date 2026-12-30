@@ -34,6 +34,7 @@ export interface EmployeeCutoffResult {
   period_start: string | null
   period_end: string | null
   employee_id: string
+  employee_code: string | null
   employee_name: string | null
   operational_group: string | null
   attendance_finalized_at: string | null

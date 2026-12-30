@@ -655,6 +655,7 @@ export default function PayrollCutoffs({ employeeName, onNavigate, onLoggedOut }
                       <tr key={result.id}>
                         <td className="whitespace-nowrap px-3 py-3">
                           <p className="font-medium text-slate-800">{result.employee_name || 'Employee name unavailable'}</p>
+                          <p className="text-slate-500">{result.employee_code || 'Employee code unavailable'}</p>
                         </td>
                         <td className="px-3 py-3">{result.scheduled_days.toLocaleString()}</td>
                         <td className="px-3 py-3">{result.paid_days.toLocaleString()}</td>

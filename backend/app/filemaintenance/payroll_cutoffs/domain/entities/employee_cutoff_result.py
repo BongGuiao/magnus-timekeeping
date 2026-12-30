@@ -209,6 +209,7 @@ class EmployeeCutoffResultEntity:
     incomplete_time_source_count: int = 0
     calculated_at: datetime | None = None
     id: UUID | None = None
+    employee_code: str | None = None
     employee_name: str | None = None
     cutoff_code: str | None = None
     period_start: date | None = None
