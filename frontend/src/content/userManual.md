@@ -584,7 +584,7 @@ are excluded. As-of is the earlier of Philippine today and the selected month en
 
 - Each monthly agency report includes its matching identifier from current employee personal details: SSS number, PhilHealth number, Pag-IBIG MID number or TIN (WTax). All programs shows all four on screen, in print and in CSV. Missing numbers show **Not recorded** and do not change the contribution amounts. These identifiers are current profile values, not historical snapshots; update them in the employee's personal details when necessary. Import these CSV columns as Text in spreadsheet software to preserve leading zeros.
 
-- Payroll Cutoffs > Results > Download CSV exports confidential employee time totals only, not monetary payroll. Employee CSV and other settings downloads are also permission-controlled and may contain sensitive information.
+- Payroll Cutoffs > Results displays employee codes and Download CSV exports them with confidential employee time totals only, not monetary payroll. Employee CSV and other settings downloads are also permission-controlled and may contain sensitive information.
 
 - Tardiness Review is an HR_ADMIN preview; it does not automatically create or issue notices. Notice Templates can be uploaded and reviewed, but template activation alone does not issue a notice.
 
