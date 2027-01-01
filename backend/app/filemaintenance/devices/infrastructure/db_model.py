@@ -58,6 +58,29 @@ class DeviceModel(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
 
 
+class DeviceReviewDecisionModel(Base):
+    __tablename__ = "device_review_decisions"
+    __table_args__ = (
+        CheckConstraint("decision IN ('RETAIN', 'REVOKE')", name="ck_device_review_decision"),
+        CheckConstraint(
+            "(decision = 'RETAIN' AND reason IS NULL) OR "
+            "(decision = 'REVOKE' AND reason IS NOT NULL AND length(trim(reason)) > 0)",
+            name="ck_device_review_reason",
+        ),
+        Index("ix_device_review_decisions_pending", "pending_device_id", "decided_at"),
+        {"schema": "identity"},
+    )
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    pending_device_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("identity.devices.id"), nullable=False)
+    reviewed_device_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("identity.devices.id"), nullable=False)
+    employee_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("hr.employees.id"), nullable=False)
+    actor_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("identity.users.id"), nullable=False)
+    decision: Mapped[str] = mapped_column(String(10), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
 class DeviceCredentialModel(Base):
     __tablename__ = "device_credentials"
     __table_args__ = {"schema": "identity"}

@@ -49,6 +49,43 @@ export async function fetchPendingDeviceSnapshot(): Promise<PendingDeviceSnapsho
   }
 }
 
+export async function fetchApprovedEmployeeDevices(employeeId: string): Promise<DeviceRecord[]> {
+  try {
+    const response = await apiClient.get<ApiSuccessEnvelope<DeviceRecord[]>>('/devices/approved', {
+      params: { employee_id: employeeId },
+    })
+    return response.data.data
+  } catch (error) {
+    return rethrowApiError(error, 'Could not load approved devices for this employee.')
+  }
+}
+
+export async function reviewExistingDevice(
+  deviceId: string,
+  pendingDeviceId: string,
+  decision: 'RETAIN' | 'REVOKE',
+  reason?: string,
+): Promise<void> {
+  try {
+    const response = await apiClient.post<ApiSuccessEnvelope<{
+      device_id: string
+      decision: 'RETAIN' | 'REVOKE'
+      registration_status: 'APPROVED' | 'REVOKED'
+    }>>(`/devices/${deviceId}/review-decision`, {
+      pending_device_id: pendingDeviceId,
+      decision,
+      ...(decision === 'REVOKE' ? { reason } : {}),
+    })
+    const result = response.data.data
+    if (result.device_id !== deviceId || result.decision !== decision
+      || result.registration_status !== (decision === 'RETAIN' ? 'APPROVED' : 'REVOKED')) {
+      throw new Error('The server did not confirm the device decision. Refresh the list before trying again.')
+    }
+  } catch (error) {
+    return rethrowApiError(error, 'Could not save this device decision.')
+  }
+}
+
 export async function updateDeviceRegistration(
   deviceId: string,
   registrationStatus: Exclude<DeviceRecord['registration_status'], 'PENDING'>,

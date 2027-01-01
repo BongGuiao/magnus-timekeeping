@@ -270,7 +270,7 @@ Disapproval records the reviewer and reason without applying the punch. Both dec
 
 OT break decisions require database revision `a1b3d5f7c9e0`. For manually maintained databases, back up and apply `backend/sql/20261229_overtime_break_policy.sql` before deploying the backend and web frontend together. New rules apply when pending requests are approved; previously approved requests are not changed automatically. Update the employee mobile app to show the rounded request and payable estimate.
 
-3. Select the appropriate approval or rejection action and save. A rejection reason is required for leave, overtime, rest-day work and official business. Attendance corrections require review notes; emergency schedule and schedule-upload rejections also require remarks. Employees can see the reviewer's reason in their application history on the web and, for their mobile filing workflows, in the mobile app. Existing rejected applications may have no recorded reason.
+3. Select the appropriate approval or rejection action and save. A rejection reason is required for leave, overtime, rest-day work and official business. Attendance corrections require review notes; emergency schedule and schedule-upload rejections also require remarks. An emergency schedule for a past date cannot be approved while that attendance has a pending or approved overtime application: return approved overtime, reject it, approve the schedule, then have the employee refile. Overtime also cannot be approved above the amount currently calculated from attendance. Employees can see the reviewer's reason in their application history on the web and, for their mobile filing workflows, in the mobile app. Existing rejected applications may have no recorded reason.
 
 Deployment for rejection reasons: tracked databases require Alembic revision `f6a8c0e2b4d6`. For an untracked database, back up and review the schema first, then use `backend/sql/manual_application_rejection_reasons.sql` with `psql -v ON_ERROR_STOP=1`; do not stamp or run Alembic against an untracked database without a separately reviewed migration plan. Apply the schema before deploying the backend and worker, then deploy the web and mobile updates.
 
@@ -323,6 +323,10 @@ Complete the following in a test or controlled environment before the first live
 Kiosk use requires an active employee and account, an effective assignment to the kiosk’s company and location, and successful face verification. Handle biometric data and kiosk access according to organizational policy.
 
 ### 6.1 Registered mobile devices
+
+On the administrator dashboard, open **Pending device reviews** and select the three-dot button beside a request to show or hide that employee's approved devices before making a decision. The list includes approved browser and mobile registrations and identifies inactive devices. For each device, select **Retain** to leave it approved, or select **Revoke**, enter a reason, save and confirm to block its attendance access. The server verifies the current statuses and records each decision, actor, time and revocation reason in the database. These decisions are separate from the pending request; retaining a device does not change its status.
+
+Deployment: tracked databases require Alembic revision `b2d4f6a8c0e1`. For an untracked database, back up and review the schema, then apply `backend/sql/20270101_device_review_decisions.sql` with `psql -v ON_ERROR_STOP=1` before deploying the backend and web frontend together.
 
 System Admins can open **Settings > Registered Mobile Devices** to view Android and iOS registrations, including pending, approved, rejected and revoked devices. Search by employee code, employee name or device, or filter by registration status. The list includes device identifiers, app/OS versions and registration/last-seen times in Philippine time. Select **Refresh** for current server data.
 

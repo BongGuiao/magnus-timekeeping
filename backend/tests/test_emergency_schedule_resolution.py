@@ -113,6 +113,23 @@ class EmergencyScheduleResolutionTests(unittest.IsolatedAsyncioTestCase):
                     SimpleNamespace(), uuid4(), date(2026, 10, 10)
                 )
 
+    async def test_recalculation_is_blocked_by_an_open_overtime_application(self):
+        attendance = SimpleNamespace(
+            id=uuid4(), is_locked=False, record_status="VALID", regular_overtime_minutes=330,
+            corrected_clock_in_at=None, corrected_clock_out_at=None,
+            clock_in_at=datetime(2026, 12, 23, 0, 25, tzinfo=timezone.utc),
+            clock_out_at=datetime(2026, 12, 23, 13, 30, tzinfo=timezone.utc),
+        )
+        session = SimpleNamespace(scalar=AsyncMock(side_effect=[attendance, uuid4()]))
+        with self.assertRaisesRegex(ValueError, "pending or approved overtime application"):
+            await emergency_schedule_use_cases._recalculate_attendance_for_emergency_schedule(
+                SimpleNamespace(session=session),
+                SimpleNamespace(id=uuid4(), requested_by=uuid4(), work_date=date(2026, 12, 23)),
+                SimpleNamespace(id=uuid4()),
+                uuid4(),
+            )
+        self.assertEqual(attendance.regular_overtime_minutes, 330)
+
     async def test_current_and_future_emergency_dates_do_not_require_retroactive_cutoff(self):
         with (
             patch.object(

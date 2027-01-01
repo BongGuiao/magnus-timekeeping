@@ -102,6 +102,7 @@ def init_db_models():
         DeviceChallengeModel,
         DeviceCredentialModel,
         DeviceModel,
+        DeviceReviewDecisionModel,
     )
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+asyncpg://user:pass@localhost/dbname")

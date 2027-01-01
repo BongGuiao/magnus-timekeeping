@@ -12,7 +12,7 @@ from app.audit.infrastructure.dependencies import get_audit_es_client
 from app.auth.infrastructure.dependencies import get_current_authorization_use_case, get_current_user_claims
 from app.core.generics.uow import get_unit_of_work
 from app.filemaintenance.devices.domain.entities.device import DeviceEntity
-from app.filemaintenance.devices.infrastructure.db_model import DeviceModel
+from app.filemaintenance.devices.infrastructure.db_model import DeviceModel, DeviceReviewDecisionModel
 from app.filemaintenance.devices.infrastructure.router import router
 
 MODULE = "app.filemaintenance.devices.infrastructure.router"
@@ -72,6 +72,101 @@ class MobileDeviceManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("platform IN ('ANDROID', 'IOS')", sql)
         self.assertNotIn("registration_status =", sql)
         self.assertNotIn("device_credentials", sql)
+
+    async def test_approved_employee_devices_are_filtered_without_a_result_limit(self):
+        device = DeviceModel(
+            id=self.device_id, device_uuid="synthetic-phone", device_name="Test phone",
+            employee_id=self.device.employee_id, platform="ANDROID", registration_status="APPROVED", is_active=True,
+        )
+        self.uow.session.scalars.return_value = MagicMock(all=lambda: [device])
+        response = await self.client.get("/devices/approved", params={"employee_id": str(self.device.employee_id)})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["data"][0]["device_uuid"], "synthetic-phone")
+        statement = self.uow.session.scalars.await_args.args[0]
+        sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+        self.assertIn(str(self.device.employee_id), sql)
+        self.assertIn("registration_status = 'APPROVED'", sql)
+        self.assertNotIn("LIMIT", sql)
+
+    async def test_approved_employee_devices_require_admin(self):
+        self.app.dependency_overrides[get_current_user_claims] = lambda: {
+            "sub": str(self.actor_id), "email": "employee@example.invalid", "role": "employee",
+        }
+        response = await self.client.get("/devices/approved", params={"employee_id": str(self.device.employee_id)})
+        self.assertEqual(response.status_code, 403)
+        self.uow.session.scalars.assert_not_awaited()
+
+    async def test_review_decisions_record_retain_and_revoke(self):
+        pending = DeviceModel(
+            id=uuid4(), employee_id=self.device.employee_id, device_uuid="new-phone",
+            platform="ANDROID", registration_status="PENDING", is_active=True,
+        )
+        for choice in ("RETAIN", "REVOKE"):
+            with self.subTest(choice=choice):
+                existing = DeviceModel(
+                    id=self.device_id, employee_id=self.device.employee_id, device_uuid="old-phone",
+                    platform="ANDROID", registration_status="APPROVED", is_active=True,
+                )
+                self.uow.session.scalars.return_value = MagicMock(all=lambda: [pending, existing])
+                self.uow.session.add = MagicMock()
+                response = await self.client.post(f"/devices/{self.device_id}/review-decision", json={
+                    "pending_device_id": str(pending.id), "decision": choice,
+                    "reason": " Replaced " if choice == "REVOKE" else "  ",
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["data"]["registration_status"],
+                                 "APPROVED" if choice == "RETAIN" else "REVOKED")
+                event = self.uow.session.add.call_args.args[0]
+                self.assertIsInstance(event, DeviceReviewDecisionModel)
+                self.assertEqual((event.pending_device_id, event.reviewed_device_id, event.actor_id, event.decision),
+                                 (pending.id, existing.id, self.actor_id, choice))
+                self.assertEqual(event.reason, "Replaced" if choice == "REVOKE" else None)
+                self.assertEqual(existing.registration_status, "REVOKED" if choice == "REVOKE" else "APPROVED")
+                if choice == "REVOKE":
+                    self.assertEqual(existing.revoked_by, self.actor_id)
+                    self.assertEqual(existing.revocation_reason, "Replaced")
+                    self.assertIsNotNone(existing.revoked_at)
+                statement = self.uow.session.scalars.await_args.args[0]
+                self.assertIn("FOR UPDATE", str(statement.compile(dialect=postgresql.dialect())))
+
+    async def test_review_rejects_stale_unrelated_or_invalid_devices(self):
+        pending = DeviceModel(
+            id=uuid4(), employee_id=self.device.employee_id, device_uuid="new-phone",
+            platform="ANDROID", registration_status="PENDING", is_active=True,
+        )
+        existing = DeviceModel(
+            id=self.device_id, employee_id=self.device.employee_id, device_uuid="old-phone",
+            platform="ANDROID", registration_status="APPROVED", is_active=True,
+        )
+        self.uow.session.add = MagicMock()
+        for pending_status, existing_status, employee_id in (
+            ("REJECTED", "APPROVED", self.device.employee_id),
+            ("PENDING", "REVOKED", self.device.employee_id),
+            ("PENDING", "APPROVED", uuid4()),
+        ):
+            pending.registration_status = pending_status
+            existing.registration_status = existing_status
+            existing.employee_id = employee_id
+            self.uow.session.scalars.return_value = MagicMock(all=lambda: [pending, existing])
+            response = await self.client.post(f"/devices/{self.device_id}/review-decision", json={
+                "pending_device_id": str(pending.id), "decision": "RETAIN",
+            })
+            self.assertEqual(response.status_code, 409, response.text)
+        response = await self.client.post(f"/devices/{self.device_id}/review-decision", json={
+            "pending_device_id": str(pending.id), "decision": "REVOKE", "reason": "  ",
+        })
+        self.assertEqual(response.status_code, 422)
+        self.uow.session.add.assert_not_called()
+
+    async def test_review_decision_requires_admin(self):
+        self.app.dependency_overrides[get_current_user_claims] = lambda: {
+            "sub": str(self.actor_id), "email": "employee@example.invalid", "role": "employee",
+        }
+        response = await self.client.post(f"/devices/{self.device_id}/review-decision", json={
+            "pending_device_id": str(uuid4()), "decision": "RETAIN",
+        })
+        self.assertEqual(response.status_code, 403)
+        self.uow.session.scalars.assert_not_awaited()
 
     async def test_current_system_admin_role_is_required_for_both_actions(self):
         for roles in (["EMPLOYEE"], ["HR_ADMIN"], []):

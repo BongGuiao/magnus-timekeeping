@@ -17,7 +17,7 @@ from app.attendance.application.use_case import (
     calculate_night_differential_minutes,
     calculate_overtime_breakdown,
 )
-from app.attendance.infrastructure.db_model import AttendanceModel
+from app.attendance.infrastructure.db_model import AttendanceModel, OvertimeApplicationModel
 from app.attendance.infrastructure.attendance_merge_queries import not_merged_source
 from app.auth.infrastructure.approval_routing import (
     approval_route_scope,
@@ -297,6 +297,19 @@ async def _recalculate_attendance_for_emergency_schedule(
     actual_clock_out = attendance.corrected_clock_out_at or attendance.clock_out_at
     if actual_clock_in is None or actual_clock_out is None:
         raise ValueError("The attendance record must have completed clock-in and clock-out punches before recalculation.")
+    if await uow.session.scalar(
+        select(OvertimeApplicationModel.id)
+        .where(
+            OvertimeApplicationModel.attendance_record_id == attendance.id,
+            OvertimeApplicationModel.is_active.is_(True),
+            OvertimeApplicationModel.status != "REJECTED",
+        )
+        .limit(1)
+    ):
+        raise ValueError(
+            "This attendance has a pending or approved overtime application based on the current schedule. "
+            "Return and reject it before approving the emergency schedule, then have the employee refile."
+        )
 
     work_segments = list(
         (

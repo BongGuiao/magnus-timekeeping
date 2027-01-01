@@ -1194,6 +1194,17 @@ class DecideOvertimeApplicationUseCase(_OvertimeUseCase, BaseUseCase[OvertimeApp
             )
             if data.decision == "APPROVED" and approved_minutes == 0:
                 raise RuleViolationError("At least 15 minutes must be approved after rounding.")
+            if (
+                data.decision == "APPROVED"
+                and attendance is not None
+                and application.overtime_type != "REST_DAY_WORK"
+            ):
+                available = rules.calculated_minutes(attendance, application.overtime_type)
+                if approved_minutes > available:
+                    raise ConflictError(
+                        f"Attendance now supports only {available} minutes of this overtime. "
+                        "Reject the application so the employee can refile with the current hours."
+                    )
             preview = await _overtime_break_preview(uow.overtime, record) if data.decision == "APPROVED" else None
             if preview and data.expected_break_minutes is not None and data.expected_break_minutes != preview["deduction_minutes"]:
                 raise ConflictError("The break deduction changed. Refresh the approval list and review it again.")

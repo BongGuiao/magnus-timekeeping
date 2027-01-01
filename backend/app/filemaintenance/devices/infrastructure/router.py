@@ -1,5 +1,6 @@
 import logging
 from dataclasses import dataclass, fields
+from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import UUID
 
@@ -27,7 +28,7 @@ from app.filemaintenance.devices.application.use_case import (
     UpdateDeviceUseCase,
 )
 from app.filemaintenance.devices.domain.entities.device import DeviceEntity
-from app.filemaintenance.devices.infrastructure.db_model import DeviceModel
+from app.filemaintenance.devices.infrastructure.db_model import DeviceModel, DeviceReviewDecisionModel
 from app.filemaintenance.employees.infrastructure.db_model import EmployeeModel
 from app.filemaintenance.devices.infrastructure.dependencies import (
     get_create_device_use_case,
@@ -96,6 +97,18 @@ class RegisteredMobileDeviceItem(DeviceEntity):
 
 class RevokeMobileDeviceSchema(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
+
+
+class ExistingDeviceDecisionSchema(BaseModel):
+    pending_device_id: UUID
+    decision: Literal["RETAIN", "REVOKE"]
+    reason: str | None = Field(default=None, max_length=2000)
+
+
+class ExistingDeviceDecisionResult(BaseModel):
+    device_id: UUID
+    decision: Literal["RETAIN", "REVOKE"]
+    registration_status: Literal["APPROVED", "REVOKED"]
 
 
 def _require_email(claims: dict[str, Any]) -> None:
@@ -299,6 +312,89 @@ async def get_pending_device_snapshot(claims: dict[str, Any] = Depends(get_curre
             detail="The pending-device dashboard snapshot is invalid. Please try again after the next refresh.",
         ) from error
     return ResponseEnvelope(status="success", data=snapshot)
+
+
+@router.get("/approved", response_model=ResponseEnvelope[list[DeviceEntity]])
+async def list_approved_employee_devices(
+    employee_id: UUID,
+    claims: dict[str, Any] = Depends(get_current_user_claims),
+    uow: GenUnitOfWork = Depends(get_unit_of_work),
+):
+    _require_admin(claims)
+    async with uow:
+        if uow.session is None:
+            raise RuntimeError("UnitOfWork session is not active.")
+        devices = (await uow.session.scalars(
+            select(DeviceModel)
+            .where(
+                DeviceModel.employee_id == employee_id,
+                DeviceModel.registration_status == "APPROVED",
+            )
+            .order_by(DeviceModel.created_at.desc(), DeviceModel.device_uuid)
+        )).all()
+        return ResponseEnvelope(data=[
+            DeviceEntity(**{field.name: getattr(device, field.name) for field in fields(DeviceEntity)})
+            for device in devices
+        ])
+
+
+@router.post("/{device_id}/review-decision", response_model=ResponseEnvelope[ExistingDeviceDecisionResult])
+async def review_existing_device(
+    device_id: UUID,
+    payload: ExistingDeviceDecisionSchema,
+    claims: dict[str, Any] = Depends(get_current_user_claims),
+    uow: GenUnitOfWork = Depends(get_unit_of_work),
+):
+    actor_id = _get_user_id(claims)
+    _require_admin(claims)
+    reason = (payload.reason or "").strip() or None
+    if payload.decision == "REVOKE" and not reason:
+        raise HTTPException(422, "A revocation reason is required.")
+    if payload.decision == "RETAIN" and reason:
+        raise HTTPException(422, "A reason is only permitted for revocation.")
+    if device_id == payload.pending_device_id:
+        raise HTTPException(422, "The existing device must differ from the pending request.")
+
+    async with uow:
+        if uow.session is None:
+            raise RuntimeError("UnitOfWork session is not active.")
+        devices = (await uow.session.scalars(
+            select(DeviceModel)
+            .where(DeviceModel.id.in_((device_id, payload.pending_device_id)))
+            .order_by(DeviceModel.id)
+            .with_for_update()
+        )).all()
+        by_id = {device.id: device for device in devices}
+        pending = by_id.get(payload.pending_device_id)
+        device = by_id.get(device_id)
+        if (
+            pending is None or pending.registration_status != "PENDING" or pending.employee_id is None
+            or device is None or device.employee_id != pending.employee_id
+            or device.registration_status != "APPROVED" or device.revoked_at is not None
+        ):
+            raise HTTPException(409, "Device or pending request changed. Refresh the device review and try again.")
+        if payload.decision == "REVOKE":
+            now = datetime.now(timezone.utc)
+            device.registration_status = "REVOKED"
+            device.revoked_at = now
+            device.revoked_by = actor_id
+            device.revocation_reason = reason
+            device.updated_by = actor_id
+            device.updated_at = now
+        uow.session.add(DeviceReviewDecisionModel(
+            pending_device_id=pending.id,
+            reviewed_device_id=device.id,
+            employee_id=pending.employee_id,
+            actor_id=actor_id,
+            decision=payload.decision,
+            reason=reason,
+        ))
+        result = ExistingDeviceDecisionResult(
+            device_id=device.id,
+            decision=payload.decision,
+            registration_status="REVOKED" if payload.decision == "REVOKE" else "APPROVED",
+        )
+    return ResponseEnvelope(data=result)
 
 
 @router.get("/mobile", response_model=ResponseEnvelope[list[RegisteredMobileDeviceItem]])

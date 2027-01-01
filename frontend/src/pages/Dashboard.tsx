@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import AttendanceDeadlines from '../components/common/AttendanceDeadlines'
 import AbsenceAlerts, { useAbsenceAlerts } from '../components/dashboard/AbsenceAlerts'
+import ApprovedDevicesToggle from '../components/dashboard/ApprovedDevicesToggle'
 import ReturnToWorkNotices from '../components/dashboard/ReturnToWorkNotices'
 import DataTable, { type DataTableColumn } from '../components/common/DataTable'
 import AttendanceCorrectionsPanel from '../components/dashboard/AttendanceCorrectionsPanel'
@@ -276,6 +277,8 @@ function OperationalDashboard({ employeeName, onNavigate, onLoggedOut }: Props) 
   const [snapshotRefreshedAt, setSnapshotRefreshedAt] = useState<string | null>(null)
   const [isPendingListOpen, setIsPendingListOpen] = useState(false)
   const [savingDeviceId, setSavingDeviceId] = useState<string | null>(null)
+  const [busyDeviceDecisions, setBusyDeviceDecisions] = useState<Set<string>>(() => new Set())
+  const busyDeviceDecisionsRef = useRef(new Set<string>())
   const [deviceReviewDrafts, setDeviceReviewDrafts] = useState<Record<string, DeviceReviewDraft>>({})
   const [deviceError, setDeviceError] = useState<string | null>(null)
   const [adminDashboardSnapshot, setAdminDashboardSnapshot] = useState<AdminDashboardSnapshot | null>(null)
@@ -748,7 +751,7 @@ function OperationalDashboard({ employeeName, onNavigate, onLoggedOut }: Props) 
       if (showLoading) setIsLoadingDevices(true)
       try {
         const snapshot = await fetchPendingDeviceSnapshot()
-        if (!isCurrent) return
+        if (!isCurrent || busyDeviceDecisionsRef.current.size > 0) return
         setPendingDevices(snapshot.devices)
         setSnapshotRefreshedAt(snapshot.refreshed_at)
         setHasLoadedDevices(true)
@@ -881,9 +884,18 @@ function OperationalDashboard({ employeeName, onNavigate, onLoggedOut }: Props) 
     })
   }
 
+  function setDeviceDecisionBusy(deviceId: string, busy: boolean) {
+    const next = new Set(busyDeviceDecisionsRef.current)
+    if (busy) next.add(deviceId)
+    else next.delete(deviceId)
+    busyDeviceDecisionsRef.current = next
+    setBusyDeviceDecisions(next)
+  }
+
   async function saveDeviceReview(deviceId: string) {
     const draft = deviceReviewDrafts[deviceId]
-    if (!draft?.status || (draft.status === 'REVOKED' && !draft.reason.trim())) return
+    if (busyDeviceDecisionsRef.current.has(deviceId)
+      || !draft?.status || (draft.status === 'REVOKED' && !draft.reason.trim())) return
 
     setSavingDeviceId(deviceId)
     setDeviceError(null)
@@ -1110,6 +1122,7 @@ function OperationalDashboard({ employeeName, onNavigate, onLoggedOut }: Props) 
   }
 
   function toggleTeamReview(open: boolean, show: () => void) {
+    if (busyDeviceDecisions.size > 0) return
     closeTeamReviews()
     if (!open) show()
   }
@@ -1217,6 +1230,7 @@ function OperationalDashboard({ employeeName, onNavigate, onLoggedOut }: Props) 
   })
 
   function toggleEmployeePanel(panel: EmployeeDashboardPanel) {
+    if (busyDeviceDecisions.size > 0) return
     const shouldOpen = employeePanel !== panel
     closeTeamReviews()
     if (shouldOpen) setEmployeePanel(panel)
@@ -2048,6 +2062,9 @@ function OperationalDashboard({ employeeName, onNavigate, onLoggedOut }: Props) 
                 <p className="mt-1 text-sm text-slate-500">
                   Review the device and its associated employee, choose a decision, then save it.
                 </p>
+                {busyDeviceDecisions.size > 0 && (
+                  <p role="status" className="mt-1 text-sm text-slate-600">Saving an existing-device decision; please wait.</p>
+                )}
                 {snapshotRefreshedAt && (
                   <p className="mt-1 text-xs text-slate-400">
                     Snapshot refreshed {new Date(snapshotRefreshedAt).toLocaleString()} · updates every 5 minutes
@@ -2156,20 +2173,30 @@ function OperationalDashboard({ employeeName, onNavigate, onLoggedOut }: Props) 
                               </div>
                             )}
                           </td>
-                          <td className="px-3 py-4 text-right">
-                            <button
-                              type="button"
-                              disabled={
-                                savingDeviceId !== null
-                                || !draft.status
-                                || (draft.status === 'REVOKED' && !draft.reason.trim())
-                              }
-                              onClick={() => void saveDeviceReview(device.id)}
-                              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-300 disabled:cursor-not-allowed disabled:opacity-50"
-                              aria-label={`Save review for ${employeeName}`}
-                            >
-                              {isSaving ? 'Saving…' : 'Save'}
-                            </button>
+                          <td className="px-3 py-4">
+                            <div className="flex items-start justify-end gap-2">
+                              <ApprovedDevicesToggle
+                                employeeId={device.employee_id}
+                                employeeName={employeeName}
+                                pendingDeviceId={device.id}
+                                disabled={savingDeviceId !== null}
+                                onBusyChange={(busy) => setDeviceDecisionBusy(device.id, busy)}
+                              />
+                              <button
+                                type="button"
+                                disabled={
+                                  savingDeviceId !== null
+                                  || busyDeviceDecisions.has(device.id)
+                                  || !draft.status
+                                  || (draft.status === 'REVOKED' && !draft.reason.trim())
+                                }
+                                onClick={() => void saveDeviceReview(device.id)}
+                                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-300 disabled:cursor-not-allowed disabled:opacity-50"
+                                aria-label={`Save review for ${employeeName}`}
+                              >
+                                {isSaving ? 'Saving…' : 'Save'}
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       )

@@ -710,7 +710,7 @@ class UpdateOvertimeApplicationTests(unittest.IsolatedAsyncioTestCase):
 class DecideOvertimeApplicationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.employee = make_employee()
-        self.attendance = make_attendance()
+        self.attendance = make_attendance(regular_overtime_minutes=360)
         self.application = OvertimeApplication(
             id=uuid4(), application_no="OT-1", employee_id=self.employee.id,
             attendance_record_id=self.attendance.id, attendance_date=self.attendance.work_date,
@@ -751,6 +751,15 @@ class DecideOvertimeApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.repository.saved_application, self.application)
         self.refresher.request_refresh.assert_called_once_with(self.repository.employee_user_id)
         self.assertEqual(self.audit.record.await_args.kwargs["action"], "APPROVED")
+
+    async def test_approval_cannot_exceed_recalculated_attendance_overtime(self):
+        self.application.requested_minutes = 330
+        self.attendance.regular_overtime_minutes = 210
+        with self.assertRaisesRegex(ConflictError, "supports only 210 minutes"):
+            await self.decide(minutes=330)
+        self.assertEqual(self.application.status, "PENDING")
+        record = await self.decide(minutes=210)
+        self.assertEqual(record.application.supervisor_approved_minutes, 210)
 
     async def test_qualifying_break_and_waiver_are_recorded(self):
         self.application.requested_minutes = 315
