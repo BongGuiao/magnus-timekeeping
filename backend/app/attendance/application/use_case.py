@@ -584,6 +584,7 @@ class ClockAttendanceInputDTO:
     captured_at: datetime | None = None
     requested_action: str | None = None
     actor_id: UUID | None = None
+    target_attendance_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -1402,8 +1403,13 @@ class ClockAttendanceUseCase(BaseUseCase[ClockAttendanceOutputDTO]):
             # 3. Find the employee's CURRENTLY ACTIVE (open) attendance record.
             # This bypasses midnight-crossover issues for night shifts.
             attendance_repo = uow.get_repo(AttendanceEntity, AttendanceModel)
+            conditions = open_attendance_conditions(input_dto.user_id)
+            if input_dto.target_attendance_id is not None:
+                if input_dto.requested_action != "clock_out":
+                    raise ValueError("A target attendance record can only be used for clock-out.")
+                conditions += (AttendanceModel.id == input_dto.target_attendance_id,)
             records = await attendance_repo.find_all(
-                *open_attendance_conditions(input_dto.user_id),
+                *conditions,
                 order_by=func.coalesce(
                     AttendanceModel.corrected_clock_in_at,
                     AttendanceModel.clock_in_at,

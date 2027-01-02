@@ -341,9 +341,16 @@ class SqlAlchemyOfflineAttendanceGateway:
         circle_ok = any(circle_contains(fence, payload["latitude"], payload["longitude"], payload["accuracy"]) for fence in fences)
         if not circle_ok and not any(fence["shape"] == "POLYGON" for fence in fences):
             raise ValueError("The captured GPS reading is outside the authorized boundary.")
-        latest = await session.scalar(select(AttendanceModel).where(
-                                      AttendanceModel.user_id == user.id, not_merged_source())
-                                      .order_by(AttendanceModel.clock_in_at.desc().nullslast()).limit(1))
+        historical_clock_out = review is not None and payload["action"] == "clock_out"
+        attendance_query = select(AttendanceModel).where(
+            AttendanceModel.user_id == user.id, not_merged_source(),
+        )
+        if historical_clock_out:
+            clock_in = func.coalesce(AttendanceModel.corrected_clock_in_at, AttendanceModel.clock_in_at)
+            attendance_query = attendance_query.where(clock_in <= event.captured_at).order_by(clock_in.desc())
+        else:
+            attendance_query = attendance_query.order_by(AttendanceModel.clock_in_at.desc().nullslast())
+        latest = await session.scalar(attendance_query.limit(1))
         last_punch = get_last_punch_time(latest) if latest else None
         expected = parse_instant(payload["previous_at"]) if payload.get("previous_at") else None
         if last_punch != expected:
@@ -414,6 +421,7 @@ class SqlAlchemyOfflineAttendanceGateway:
                 actor_id=actor_id,
                 latitude=payload["latitude"], longitude=payload["longitude"], gps_accuracy_meters=payload["accuracy"],
                 clock_channel={"channel": "mobile", "offline": True}, punch_metadata=metadata,
+                target_attendance_id=latest.id if historical_clock_out and latest else None,
             ))
             if result.action != payload["action"]:
                 raise ValueError("Offline action conflicts with the active shift.")
@@ -442,6 +450,8 @@ class SqlAlchemyOfflineAttendanceGateway:
         ).limit(1))
         if record is None:
             raise ValueError("The applied offline punch could not be verified in an attendance record.")
+        if historical_clock_out and (latest is None or record.id != latest.id):
+            raise ValueError("The offline clock-out was not applied to the original attendance record.")
         if review is not None and record.record_status != "VALID":
             raise ValueError("The attendance record is not valid. Resolve its existing attendance issues before approving this punch.")
         event.attendance_id = record.id

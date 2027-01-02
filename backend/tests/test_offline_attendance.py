@@ -533,7 +533,7 @@ class OfflineApprovalTests(unittest.IsolatedAsyncioTestCase):
 
         previous = self.now - timedelta(hours=2)
         latest = SimpleNamespace(**{field: None for field in PUNCH_FIELDS})
-        latest.clock_in_at, latest.work_date, latest.is_locked = previous, self.now.date(), False
+        latest.id, latest.clock_in_at, latest.work_date, latest.is_locked = uuid4(), previous, self.now.date(), False
         schedule = ScheduleDayConfiguration(work_type="REG", expected_clock_in_at=None, expected_clock_out_at=None)
         fence = {"shape": "CIRCLE", "latitude": 14.6, "longitude": 121,
                  "radius_meters": 100, "maximum_gps_accuracy_meters": 30}
@@ -565,7 +565,7 @@ class OfflineApprovalTests(unittest.IsolatedAsyncioTestCase):
                         review=review,
                     )
             clock.return_value.execute.assert_not_awaited()
-            self.session.scalar.side_effect = [latest, SimpleNamespace(id=uuid4(), record_status="INVALID")]
+            self.session.scalar.side_effect = [latest, SimpleNamespace(id=latest.id, record_status="INVALID")]
             self.session.scalars.return_value = SimpleNamespace(all=lambda: [])
             clock.return_value.execute.return_value = SimpleNamespace(action="clock_out")
             with self.assertRaisesRegex(ValueError, "attendance record is not valid"):
@@ -582,7 +582,7 @@ class OfflineApprovalTests(unittest.IsolatedAsyncioTestCase):
                     self.gateway, self.session, self.user, self.device, self.permit, self.event, self.image,
                     review=review,
                 )
-            record = SimpleNamespace(id=uuid4(), record_status="VALID")
+            record = SimpleNamespace(id=latest.id, record_status="VALID")
             self.session.scalar.side_effect = [latest, record]
             await SqlAlchemyOfflineAttendanceGateway._apply(
                 self.gateway, self.session, self.user, self.device, self.permit, self.event, self.image,
@@ -599,6 +599,92 @@ class OfflineApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data.punch_metadata["offline_approval"], review)
         self.assertEqual(self.event.status, "ACCEPTED")
         self.assertEqual(self.event.attendance_id, record.id)
+
+    async def test_reviewed_historical_clock_out_uses_original_shift_not_newer_clock_in(self):
+        from dataclasses import asdict
+        from app.attendance.application.use_case import PUNCH_FIELDS, ScheduleDayConfiguration
+
+        captured = datetime(2026, 12, 30, 9, 6, 10, tzinfo=timezone.utc)
+        previous = captured.replace(hour=0, minute=46, second=23)
+        newer = datetime(2027, 1, 2, 0, 3, 31, tzinfo=timezone.utc)
+        historical = SimpleNamespace(**{field: None for field in PUNCH_FIELDS})
+        historical.id, historical.clock_in_at = uuid4(), previous
+        historical.work_date, historical.is_locked = captured.date(), False
+        latest = SimpleNamespace(**{field: None for field in PUNCH_FIELDS})
+        latest.id, latest.clock_in_at = uuid4(), newer
+        latest.work_date, latest.is_locked = newer.date(), False
+        schedule = ScheduleDayConfiguration(work_type="REG", expected_clock_in_at=None, expected_clock_out_at=None)
+        fence = {"shape": "CIRCLE", "latitude": 14.6, "longitude": 121,
+                 "radius_meters": 100, "maximum_gps_accuracy_meters": 30}
+        self.permit.snapshot.update(
+            geofences=[fence], schedules={captured.date().isoformat(): snapshot_json(asdict(schedule))},
+            last_attendance={"clock_in_at": previous.isoformat()},
+        )
+        self.event.captured_at = captured
+        self.event.received_at = newer
+        self.event.payload.update(captured_at=captured.isoformat(), gps_at=captured.isoformat(),
+                                  previous_at=previous.isoformat())
+        self.gateway._policy = AsyncMock(return_value=[fence])
+        record = SimpleNamespace(id=historical.id, record_status="VALID")
+
+        queries = []
+
+        async def scalar(statement):
+            queries.append(statement)
+            if len(queries) == 1:
+                return historical if captured in statement.compile().params.values() else latest
+            return record
+
+        self.session.scalar.side_effect = scalar
+        review = {"reviewed_by": str(self.actor.user_id), "capture_time_confirmed": True}
+        with patch("app.attendance.infrastructure.offline_gateway.ClockAttendanceUseCase") as clock:
+            clock.return_value._resolve_schedule_day = AsyncMock(return_value=schedule)
+            clock.return_value.execute = AsyncMock(return_value=SimpleNamespace(action="clock_out"))
+            historical.is_locked = True
+            with self.assertRaisesRegex(ValueError, "locked"):
+                await SqlAlchemyOfflineAttendanceGateway._apply(
+                    self.gateway, self.session, self.user, self.device, self.permit, self.event, self.image,
+                    review=review,
+                )
+            clock.return_value.execute.assert_not_awaited()
+            historical.is_locked = False
+            queries.clear()
+            await SqlAlchemyOfflineAttendanceGateway._apply(
+                self.gateway, self.session, self.user, self.device, self.permit, self.event, self.image,
+                review=review,
+            )
+        data = clock.return_value.execute.await_args.args[0]
+        self.assertEqual(data.captured_at, captured)
+        self.assertEqual(data.target_attendance_id, historical.id)
+        self.assertEqual(self.event.attendance_id, historical.id)
+        self.assertEqual(self.event.status, "ACCEPTED")
+
+    async def test_historical_review_still_rejects_later_punch_on_original_shift(self):
+        from app.attendance.application.use_case import PUNCH_FIELDS
+
+        captured = self.now - timedelta(days=3)
+        previous = captured - timedelta(hours=9)
+        latest = SimpleNamespace(**{field: None for field in PUNCH_FIELDS})
+        latest.id, latest.clock_in_at = uuid4(), previous
+        latest.meal_break_in_at = captured + timedelta(minutes=5)
+        latest.work_date, latest.is_locked = captured.date(), False
+        fence = {"shape": "CIRCLE", "latitude": 14.6, "longitude": 121,
+                 "radius_meters": 100, "maximum_gps_accuracy_meters": 30}
+        self.permit.snapshot.update(
+            geofences=[fence], issued_at=(previous - timedelta(minutes=1)).isoformat(),
+            last_attendance={"clock_in_at": previous.isoformat()},
+        )
+        self.event.captured_at = captured
+        self.event.payload.update(captured_at=captured.isoformat(), gps_at=captured.isoformat(),
+                                  previous_at=previous.isoformat())
+        self.gateway._policy = AsyncMock(return_value=[fence])
+        self.session.scalar.return_value = latest
+        with self.assertRaisesRegex(ValueError, "after this phone last synced"):
+            await SqlAlchemyOfflineAttendanceGateway._apply(
+                self.gateway, self.session, self.user, self.device, self.permit, self.event, self.image,
+                review={"reviewed_by": str(self.actor.user_id), "capture_time_confirmed": True},
+            )
+        self.assertEqual(self.event.status, "NEEDS_REVIEW")
 
     async def test_time_confirmation_does_not_override_device_gps_or_sequence_failures(self):
         fence = {"shape": "CIRCLE", "latitude": 14.6, "longitude": 121,
@@ -853,6 +939,40 @@ class OfflineIngestionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class OfflineCaptureUseCaseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_targeted_clock_out_selects_original_open_shift(self):
+        from backend.tests.test_early_clock_in import EarlyClockInUseCaseTests
+        from app.attendance.application.use_case import ClockAttendanceInputDTO
+        from app.attendance.domain.entities.attendance import AttendanceEntity
+
+        fixture = EarlyClockInUseCaseTests()
+        fixture.setUp()
+        captured = fixture.start + timedelta(hours=9)
+        original = AttendanceEntity(
+            id=uuid4(), user_id=fixture.user_id, work_date=fixture.start.date(),
+            clock_in_at=fixture.start, expected_clock_in_at=fixture.start,
+            expected_clock_out_at=captured, record_status="VALID",
+            punch_metadata={"schedule_context": {"ot_eligible": False}},
+        )
+        newer = AttendanceEntity(
+            id=uuid4(), user_id=fixture.user_id, work_date=(fixture.start + timedelta(days=3)).date(),
+            clock_in_at=fixture.start + timedelta(days=3),
+        )
+
+        async def find_all(*conditions, **kwargs):
+            values = [value for condition in conditions for value in condition.compile().params.values()]
+            return [original] if original.id in values else [newer]
+
+        fixture.attendance.find_all.side_effect = find_all
+        fixture.attendance.update = AsyncMock(side_effect=lambda record: record)
+        with patch("app.attendance.application.use_case.resolve_record_break_rules", new=AsyncMock(return_value=[])):
+            result = await fixture.use_case._execute(ClockAttendanceInputDTO(
+                user_id=fixture.user_id, image_bytes=b"photo", captured_at=captured,
+                requested_action="clock_out", target_attendance_id=original.id,
+            ))
+        self.assertEqual(result.action, "clock_out")
+        self.assertEqual(original.clock_out_at, captured)
+        self.assertIsNone(newer.clock_out_at)
+
     async def test_core_uses_verified_capture_time_instead_of_current_server_time(self):
         from backend.tests.test_early_clock_in import EarlyClockInUseCaseTests
         from app.attendance.application.use_case import ClockAttendanceInputDTO
